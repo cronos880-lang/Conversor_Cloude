@@ -1,5 +1,5 @@
 // Escritura de STEP (AP214) con caras analíticas a partir del B-rep.
-import { perp, dot, sub, mul, add, cross, unit } from './fit.js';
+import { perp, dot, sub, mul, add, cross, unit, eigSym3 } from './fit.js';
 
 function num(x) {
   if (!Number.isFinite(x)) throw new Error('Número no válido en la geometría.');
@@ -85,7 +85,26 @@ export function writeStep(brep, name = 'pieza', uncertainty = 1e-6, options = {}
     switch (S.type) {
       case 'plane': { const o = mul(S.n, S.d); return add_(`PLANE('',#${axis2(o, S.n, perp(S.n))})`); }
       case 'cylinder': return add_(`CYLINDRICAL_SURFACE('',#${axis2(S.p, S.a, seamDir(S.p, S.a, f))},${num(S.r)})`);
-      case 'sphere': return add_(`SPHERICAL_SURFACE('',#${axis2(S.c, [0, 0, 1], [1, 0, 0])},${num(S.r)})`);
+      case 'sphere': {
+        // Orientación propia de cada cara esférica: casquete -> polo en su centro; anillo -> eje
+        // perpendicular al anillo; la costura (meridiano 0) en el lado contrario a la cara.
+        let a = [0, 0, 1], x = [1, 0, 0];
+        if (!globalThis.process?.env?.NOSPHFRAME) {
+          const pts = []; for (const loop of f.loops) for (const ref of loop) for (const p of edgeSamples(brep.edges[ref.edge])) pts.push(sub(p, S.c));
+          let m = [0, 0, 0]; for (const p of pts) { const l = Math.hypot(...p); if (l > 0) m = add(m, mul(p, 1 / l)); }
+          const lm = Math.hypot(...m);
+          if (pts.length && lm > 0.3 * pts.length) a = mul(m, 1 / lm);
+          else if (pts.length >= 3) {
+            // Anillo: normal del plano medio de los puntos del borde.
+            const o = pts.reduce((q, p) => add(q, mul(p, 1 / pts.length)), [0, 0, 0]), M3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+            for (const p of pts) { const d = sub(p, o); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M3[i][j] += d[i] * d[j]; }
+            a = eigSym3(M3).vectors[0];
+          }
+          x = perp(a);
+          const g = seamGap(S.c, a, f); if (g) x = g;
+        }
+        return add_(`SPHERICAL_SURFACE('',#${axis2(S.c, a, x)},${num(S.r)})`);
+      }
       case 'torus': return add_(`TOROIDAL_SURFACE('',#${axis2(S.c, S.a, seamDir(S.c, S.a, f))},${num(S.R)},${num(S.r)})`);
       case 'extrusion': {
         const c = S.curve, pts = c.ctrl.map(p => '#' + pt(p)).join(',');

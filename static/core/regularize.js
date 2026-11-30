@@ -69,15 +69,22 @@ export function regularize(mesh, seg) {
   //     puntos caben en un plano con menos de 0,2 mm de comba se toma como plana (en piezas
   //     mecánicas esa comba casi nunca es intencionada y una cara plana se puede usar para extruir).
   if (!globalThis.process?.env?.NOFLATTEN) for (const i of prims.map((_, k) => k).filter(live)) {
-    const S = prims[i].S; if (!(S.type === 'cylinder' || S.type === 'sphere' || S.type === 'torus')) continue;
-    const rad = S.type === 'torus' ? Math.min(S.r, S.R) : S.r;
-    const pts = vertsOf(i); if (pts.length < 3 || !(rad > 100 * tol)) continue;
-    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-    for (const p of pts) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
-    if (rad < 5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) continue;
+    const S = prims[i].S; if (!(S.type === 'cylinder' || S.type === 'sphere' || S.type === 'torus' || S.type === 'cone')) continue;
+    const pts = vertsOf(i); if (pts.length < 3) continue;
+    if (S.type === 'cone') {
+      // Cono casi plano (más de 80° de semiángulo): suele ser un plano mal reconocido.
+      if (!(S.alpha > 80 * RAD)) continue;
+    } else {
+      const rad = S.type === 'torus' ? Math.min(S.r, S.R) : S.r;
+      if (!(rad > 100 * tol)) continue;
+      const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+      for (const p of pts) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+      if (rad < 5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) continue;
+    }
     // Plano medio ponderado por el área de los triángulos (los vértices se concentran en los bordes).
     const F = areaPlane(i);
-    if (!pts.every(p => Math.abs(dot(F.n, p) - F.d) <= Math.max(1.5 * tol, Number(globalThis.process?.env?.FLATMAX) || 0.2))) continue;
+    const flatLim = S.type === 'cone' ? 1.5 * tol : Math.max(1.5 * tol, Number(globalThis.process?.env?.FLATMAX) || 0.2);
+    if (!pts.every(p => Math.abs(dot(F.n, p) - F.d) <= flatLim)) continue;
     const ref = normalAt(S, F.o), n = dot(F.n, ref) < 0 ? mul(F.n, -1) : F.n;
     const flat = pts.reduce((m, p) => Math.max(m, Math.abs(dot(n, p) - dot(n, F.o))), 0);
     prims[i] = { ...prims[i], S: { type: 'plane', n, d: dot(n, F.o) }, flattened: flat }; changes++;
@@ -151,6 +158,8 @@ export function regularize(mesh, seg) {
       const pts = vertsOf(i), m = pts.reduce((s, p) => add(s, mul(p, 1 / pts.length)), [0, 0, 0]);
       const h = dot(sub(m, o), a), pivot = add(o, mul(a, h));
       if (S.type === 'cylinder') S2.p = pivot;
+      // Cono: girar también alrededor del centro de la zona (el vértice puede estar lejos).
+      if (S.type === 'cone') { const hh = dot(sub(m, S.apex), S.a), pv = add(S.apex, mul(S.a, hh)); S2.apex = sub(pv, mul(d, hh)); }
       set(i, S2);
     }
     // Eje casi contenido en la dirección de un plano grande (perpendicular a su normal): exacto.
@@ -176,6 +185,17 @@ export function regularize(mesh, seg) {
     const S2 = { ...Sj }; if (Sj.type === 'cylinder') S2.p = on; else if (Sj.type === 'cone') S2.apex = add(on, sub(Sj.apex, oj)); else S2.c = on;
     if (Sj.type === 'cone') S2.apex = add(oi, mul(Si.a, dot(sub(Sj.apex, oi), Si.a)));
     set(j, S2);
+  }
+  // 2b) Esferas con el centro casi sobre el eje de una superficie de revolución mayor (rótulas,
+  //     fondos de vasos): el centro, exactamente sobre el eje.
+  if (!globalThis.process?.env?.NOSPHAX) for (const j of order) {
+    const Sj = prims[j].S; if (Sj.type !== 'sphere') continue;
+    let best = null;
+    for (const i of rev) {
+      if (area[i] < area[j]) continue; const Si = prims[i].S, oi = originOf(Si), off = lineDist(Sj.c, oi, Si.a);
+      if (off > 1e-12 && off <= 3 * tol && (!best || off < best.off)) best = { i, off, on: add(oi, mul(Si.a, dot(sub(Sj.c, oi), Si.a))) };
+    }
+    if (best) set(j, { ...Sj, c: best.on });
   }
 
   // 3) Tangencias de redondeos (toros) con sus vecinos: cilindro coaxial o plano perpendicular al eje.

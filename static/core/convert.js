@@ -53,7 +53,8 @@ function oddTori(mesh, seg) {
   const diag = Math.hypot(g1[0] - g0[0], g1[1] - g0[1], g1[2] - g0[2]);
   for (const [r, a] of lo) {
     const b = hi.get(r), size = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), S = prims[r].S;
-    if ((S.r > 4 * size && S.R > 4 * size) || S.r > 0.3 * diag) out.add(r);
+    // También los toros muy degenerados (R < 0,2·r): casi toda la superficie se corta a sí misma.
+    if ((S.r > 4 * size && S.R > 4 * size) || S.r > 0.3 * diag || S.R < 0.2 * S.r) out.add(r);
   }
   return out;
 }
