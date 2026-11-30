@@ -131,7 +131,7 @@ export function buildBrep(mesh, seg, comp, options = {}) {
       // Junto a una faceta el vértice de la malla ya es exacto: ajustarlo a planos casi
       // paralelos lo desplazaría y podría cruzar caras.
       const start = group.length > 1 ? pos : P(v0), surf = regs.map(r => prims[r].S);
-      vertices.push(regs.some(r => prims[r].facet) ? start : (!globalThis.process?.env?.NOANALYTIC && cornerOnTangent(start, surf, tol)) || snapPoint(start, surf, sharp(start, surf) ? maxMoveSharp : maxMove));
+      vertices.push(regs.some(r => prims[r].facet) ? start : (!globalThis.process?.env?.NOANALYTIC && cornerOnTangent(start, surf, tol)) || snapPoint(start, surf, Math.max(sharp(start, surf) ? maxMoveSharp : maxMove, ...regs.map(r => (prims[r].flattened || 0) + tol))));
       if (globalThis.BREPDEBUG) { const q = vertices[vertices.length - 1], e = Math.max(...surf.map(S => Math.abs(dist(S, q)))); if (e > 1e-6) console.log('vértice inexacto', q.map(x => x.toFixed(3)).join(','), 'error', e.toFixed(4), regs.map(r => r + ':' + prims[r].S.type + (prims[r].facet ? 'F' : '')).join(' ')); }
     }
     return id;
@@ -149,7 +149,7 @@ export function buildBrep(mesh, seg, comp, options = {}) {
       // Intersección transversal: el punto exacto común; tangente: punto intermedio.
       const transversal = normV(crossV(normalAt(SA, p), normalAt(SB, p))) > 0.12;
       const q = transversal ? toIntersection(p, SA, SB) : snapPoint(p, [SA, SB], maxEdgeMove);
-      return q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= maxEdgeMove ? q : p;
+      return q.every(Number.isFinite) && Math.hypot(q[0] - p[0], q[1] - p[1], q[2] - p[2]) <= Math.max(maxEdgeMove, (prims[A].flattened || 0) + tol, (prims[B].flattened || 0) + tol) ? q : p;
     });
     // Quitar puntos intermedios repetidos o casi repetidos (más juntos que `gap`).
     const thin = (list, gap) => {

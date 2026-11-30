@@ -3,7 +3,7 @@
 // tangentes se crucen ligeramente cerca de su borde común, y Parasolid (Onshape) rechaza el
 // sólido. Aquí se corrigen esos casos cuando la diferencia está dentro de la tolerancia.
 import { filletMaker } from './revolve.js';
-import { dot, sub, add, mul, cross, norm, unit, dist, perp, solve, cylinderWithAxis, normalAt, fitPlane, project, refine } from './fit.js';
+import { dot, sub, add, mul, cross, norm, unit, dist, perp, solve, cylinderWithAxis, normalAt, fitPlane, project, refine, eigSym3 } from './fit.js';
 
 const RAD = Math.PI / 180;
 const axisOf = S => S.a, originOf = S => S.p || S.apex || S.c;
@@ -58,6 +58,31 @@ export function regularize(mesh, seg) {
   const nb = prims.map(() => new Set());
   for (let h = 0; h < nt * 3; h++) { if (adj[h] < 0) continue; const a = reg[(h / 3) | 0], b = reg[(adj[h] / 3) | 0]; if (a !== b) { nb[a].add(b); nb[b].add(a); } }
 
+  const areaPlane = i => {
+    let W = 0; const o = [0, 0, 0], M3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], cs = [];
+    for (const t of tris[i]) { const w = mesh.A[t], c = [0, 1, 2].map(k => (V[T[t * 3] * 3 + k] + V[T[t * 3 + 1] * 3 + k] + V[T[t * 3 + 2] * 3 + k]) / 3); cs.push([c, w]); W += w; for (let k = 0; k < 3; k++) o[k] += w * c[k]; }
+    for (let k = 0; k < 3; k++) o[k] /= W;
+    for (const [c, w] of cs) { const d = sub(c, o); for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) M3[a][b] += w * d[a] * d[b]; }
+    const n = eigSym3(M3).vectors[0]; return { n, d: dot(n, o), o };
+  };
+  // 0b) Caras casi planas: una superficie curva de radio muy grande respecto a su zona cuyos
+  //     puntos caben en un plano con menos de 0,2 mm de comba se toma como plana (en piezas
+  //     mecánicas esa comba casi nunca es intencionada y una cara plana se puede usar para extruir).
+  if (!globalThis.process?.env?.NOFLATTEN) for (const i of prims.map((_, k) => k).filter(live)) {
+    const S = prims[i].S; if (!(S.type === 'cylinder' || S.type === 'sphere' || S.type === 'torus')) continue;
+    const rad = S.type === 'torus' ? Math.min(S.r, S.R) : S.r;
+    const pts = vertsOf(i); if (pts.length < 3 || !(rad > 100 * tol)) continue;
+    const lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+    for (const p of pts) for (let k = 0; k < 3; k++) { lo[k] = Math.min(lo[k], p[k]); hi[k] = Math.max(hi[k], p[k]); }
+    if (rad < 5 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])) continue;
+    // Plano medio ponderado por el área de los triángulos (los vértices se concentran en los bordes).
+    const F = areaPlane(i);
+    if (!pts.every(p => Math.abs(dot(F.n, p) - F.d) <= Math.max(1.5 * tol, Number(globalThis.process?.env?.FLATMAX) || 0.2))) continue;
+    const ref = normalAt(S, F.o), n = dot(F.n, ref) < 0 ? mul(F.n, -1) : F.n;
+    const flat = pts.reduce((m, p) => Math.max(m, Math.abs(dot(n, p) - dot(n, F.o))), 0);
+    prims[i] = { ...prims[i], S: { type: 'plane', n, d: dot(n, F.o) }, flattened: flat }; changes++;
+  }
+
   // 0) Planos casi paralelos o perpendiculares a planos mayores (< 0,5°): exactamente.
   const big = [];
   const snapNormal = n0 => {
@@ -71,13 +96,32 @@ export function regularize(mesh, seg) {
   };
   if (!globalThis.process?.env?.NOPLANE) {
     for (const i of prims.map((_, k) => k).filter(live).sort((a, b) => area[b] - area[a])) {
-      const S = prims[i].S; if (S.type !== 'plane') continue;
+      const S = prims[i].S; if (S.type !== 'plane' || prims[i].flattened) continue;
       const n = snapNormal(S.n);
       if (n !== S.n) {
         const pts = vertsOf(i), m = pts.reduce((s2, p) => add(s2, mul(p, 1 / pts.length)), [0, 0, 0]);
         set(i, { ...S, n, d: dot(n, m) });
       }
+      // Las caras aplanadas no sirven de referencia: su normal es un promedio y se ajusta a las demás.
       if (area[i] > 0.005 * mesh.area && big.length < 12 && !big.some(d => Math.abs(dot(d, prims[i].S.n)) > 1 - 1e-12)) big.push(prims[i].S.n);
+    }
+    // Caras aplanadas: su normal (un promedio) se ajusta a las direcciones de los demás planos.
+    for (const i of prims.map((_, k) => k).filter(live)) {
+      if (!prims[i].flattened) continue;
+      const S = prims[i].S, n = snapNormal(S.n);
+      let d = n === S.n ? S.d : dot(n, areaPlane(i).o);
+      // Si se une a otro plano con un pliegue suave (< 10°), su altura se toma en esa arista de
+      // la malla: con un ángulo tan pequeño, una diferencia de altura movería mucho la arista.
+      const crease = [];
+      for (const t of tris[i]) for (let k = 0; k < 3; k++) {
+        const h2 = adj[t * 3 + k]; if (h2 < 0) continue; const j = reg[(h2 / 3) | 0];
+        if (j === i || !live(j) || prims[j].S.type !== 'plane' || prims[j].flattened) continue;
+        if (Math.abs(dot(prims[j].S.n, n)) < Math.cos(10 * RAD)) continue;
+        for (const v of [T[t * 3 + k], T[t * 3 + (k + 1) % 3]]) crease.push(dot(n, [V[v * 3], V[v * 3 + 1], V[v * 3 + 2]]));
+      }
+      if (crease.length) { const dc = crease.reduce((a, b) => a + b, 0) / crease.length; if (vertsOf(i).every(p => Math.abs(dot(n, p) - dc) <= 0.2)) d = dc; }
+      if (n === S.n && d === S.d) continue;
+      prims[i] = { ...prims[i], S: { ...S, n, d } }; changes++;
     }
   }
 
@@ -241,36 +285,6 @@ export function regularize(mesh, seg) {
       break;
     }
   } }
-
-  // 4e) Cara plana con un pliegue de menos de 2° respecto a un cilindro muy suave: si todo cabe
-  //     en un único cilindro reajustado, es la misma cara (el STL la dibujó plana por tener pocos
-  //     triángulos) y se une, para que quede como una sola cara editable.
-  if (!globalThis.process?.env?.NOGENTLE) for (const j of order) {
-    if (!live(j) || prims[j].S.type !== 'cylinder' || prims[j].S.r < 2000 * tol) continue;
-    const C = prims[j].S, cands = [];
-    for (const i of nb[j]) {
-      if (!live(i) || prims[i].S.type !== 'plane' || area[i] > area[j]) continue;
-      const Pl = prims[i].S; if (Math.abs(dot(Pl.n, C.a)) > Math.sin(2 * RAD)) continue;
-      const pi = vertsOf(i); if (!pi.length) continue;
-      const m = pi.reduce((s2, p) => add(s2, mul(p, 1 / pi.length)), [0, 0, 0]);
-      if (Math.acos(Math.min(1, Math.abs(dot(Pl.n, normalAt(C, project(C, m)))))) > 4 * RAD) continue;
-      cands.push(i);
-    }
-    if (!cands.length) continue;
-    // Todas juntas (las piezas suelen ser simétricas) y, si no cabe, cada una por separado.
-    const tryMerge = list => {
-      const all = vertsOf(j).concat(...list.map(vertsOf)), C2 = cylinderWithAxis(all, prims[j].S.a);
-      if (!C2 || C2.type !== 'cylinder' || all.some(p => Math.abs(dist(C2, p)) > 3.5 * tol)) return false;
-      prims[j] = { ...prims[j], S: C2 };
-      for (const i of list) {
-        for (const t of tris[i]) { reg[t] = j; tris[j].push(t); }
-        area[j] += area[i]; area[i] = 0; tris[i] = []; changes++;
-        for (const k of nb[i]) if (k !== j) { nb[j].add(k); nb[k].add(j); }
-      }
-      return true;
-    };
-    if (!tryMerge(cands)) for (const i of cands) tryMerge([i]);
-  }
 
   // 4d) Pliegue rasante (0,5°–5°) entre una cara plana y un cilindro de eje paralelo a ella: el
   //     plano gira alrededor de la recta del pliegue que marca la malla (sobre el cilindro), para
