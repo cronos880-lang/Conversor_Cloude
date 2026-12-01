@@ -198,7 +198,7 @@ export function segment(mesh, options = {}) {
   /** ¿La región verifica de verdad la superficie (más datos que grados de libertad)? */
   function verified(S, tris) {
     if (tris.length < 4) return false;
-    if (!normalsFollow(mesh, S, tris) || mostlyPlanar(mesh, tris, tol)) return false;
+    if (planeInDisguise(mesh, S, tris, tol)) return false;
     const pts = vertsOf(tris);
     if (pts.length < DOF[S.type] + 3) return false;
     const big = mesh.diag * 100;
@@ -300,7 +300,7 @@ export function segment(mesh, options = {}) {
       S = S2; tris = tris2;
       if (same) break;
     }
-    if (options.hyp) options.hyp(type, cluster.length, tris.length, verified(S, tris), S);
+    if (options.hyp) options.hyp(type, cluster.length, tris.length, verified(S, tris), S, tris);
     if (options.debug) console.log('   ', type, 'cluster', cluster.length, 'grown', tris.length, 'verified', verified(S, tris), S.r && S.r.toFixed(4), 'span', (Math.acos(cosSpan) / RAD).toFixed(1));
     if (!verified(S, tris)) return null;
     return { S, sign, tris, area: areaOf(tris), cosSpan };
@@ -451,18 +451,24 @@ export function sphereNormals(mesh, tris) {
 /** Las normales de los triángulos siguen a las de la superficie (≤ 15° en el 95 % del área):
  * una cara plana con una tira de redondeo en el borde no es una esfera grande. */
 export function normalsFollow(mesh, S, tris) {
+  if (globalThis.process?.env?.NOFOLLOW) return true;
   const { V, T, N, A } = mesh; let ok = 0, tot = 0;
+  // Tolerancia angular: 15° o la que impone el tamaño del triángulo sobre la curvatura (mallas gruesas).
+  const rad = S.type === 'sphere' || S.type === 'cylinder' || S.type === 'torus' ? S.r : Infinity;
   for (const t of tris) {
     const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, c = T[t * 3 + 2] * 3;
     const n = normalAt(S, [(V[a] + V[b] + V[c]) / 3, (V[a + 1] + V[b + 1] + V[c + 1]) / 3, (V[a + 2] + V[b + 2] + V[c + 2]) / 3]);
-    tot += A[t]; if (Math.abs(n[0] * N[t * 3] + n[1] * N[t * 3 + 1] + n[2] * N[t * 3 + 2]) > Math.cos(15 * RAD)) ok += A[t];
+    const e = Math.max(Math.hypot(V[a] - V[b], V[a + 1] - V[b + 1], V[a + 2] - V[b + 2]), Math.hypot(V[b] - V[c], V[b + 1] - V[c + 1], V[b + 2] - V[c + 2]), Math.hypot(V[c] - V[a], V[c + 1] - V[a + 1], V[c + 2] - V[a + 2]));
+    const lim = Math.max(15 * RAD, Math.min(40 * RAD, 0.6 * e / rad));
+    tot += A[t]; if (Math.abs(n[0] * N[t * 3] + n[1] * N[t * 3 + 1] + n[2] * N[t * 3 + 2]) > Math.cos(lim)) ok += A[t];
   }
   return ok >= 0.95 * tot;
 }
 /** ¿La mayor parte del área (≥ 50 %) es un único plano? Entonces la región es una cara plana
  * con tiras de los redondeos vecinos, aunque sus vértices (solo en el contorno) quepan en una
  * esfera o un cilindro grandes. */
-export function mostlyPlanar(mesh, tris, tol) {
+export function mostlyPlanar(mesh, tris, tol, frac = 0.5) {
+  if (globalThis.process?.env?.NOPLANAR) return false;
   const { V, T, N, A } = mesh; let tot = 0;
   for (const t of tris) tot += A[t];
   const seeds = tris.slice().sort((a, b) => A[b] - A[a]).slice(0, 3);
@@ -475,18 +481,31 @@ export function mostlyPlanar(mesh, tris, tol) {
       let ok = true; for (let j = 0; j < 3 && ok; j++) { const v = T[t * 3 + j] * 3; ok = Math.abs(n[0] * V[v] + n[1] * V[v + 1] + n[2] * V[v + 2] - d) <= tol; }
       if (ok) on += A[t];
     }
-    if (on >= 0.5 * tot) return true;
+    if (on >= frac * tot) return true;
   }
   return false;
 }
 /** Curvatura apreciable de una esfera también a lo ancho de la región: una franja estrecha
  * (su anchura menor apenas se comba) encaja en esferas de cualquier radio. */
 export function sphereWide(S, pts, tol) {
+  if (globalThis.process?.env?.NOWIDE) return true;
   const c = [0, 0, 0]; for (const p of pts) for (let i = 0; i < 3; i++) c[i] += p[i] / pts.length;
   const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
   for (const p of pts) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[i][j] += (p[i] - c[i]) * (p[j] - c[j]) / pts.length;
   const { values } = eigSym3(M), w = 2 * Math.sqrt(3 * Math.max(0, values[1])), h = Math.min(w / 2, S.r);
   return S.r - Math.sqrt(S.r * S.r - h * h) > 1.5 * tol;
+}
+/** Cara casi plana (con tiras de redondeo en el borde) tomada por una esfera o un cilindro de
+ * radio mayor que 1,5 veces la anchura de la región: las normales de la malla no siguen a la superficie. */
+export function planeInDisguise(mesh, S, tris, tol) {
+  if (!(S.type === 'sphere' || S.type === 'cylinder')) return false;
+  const { V, T } = mesh, c = [0, 0, 0], M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], vs = new Set();
+  for (const t of tris) for (let j = 0; j < 3; j++) vs.add(T[t * 3 + j]);
+  for (const v of vs) for (let i = 0; i < 3; i++) c[i] += V[v * 3 + i] / vs.size;
+  for (const v of vs) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[i][j] += (V[v * 3 + i] - c[i]) * (V[v * 3 + j] - c[j]) / vs.size;
+  const w = 2 * Math.sqrt(3 * Math.max(0, eigSym3(M).values[1]));
+  // Solo superficies muy abiertas respecto a la región (radio mayor que 1,5 veces su anchura).
+  return S.r > 1.5 * w && !normalsFollow(mesh, S, tris);
 }
 let pinchStamp = 0;
 /** ¿Hay algún vértice donde el contorno de la cara (conjunto de triángulos) se toca a sí mismo? */
@@ -632,7 +651,7 @@ export function mergeSameSurfaces(mesh, seg) {
       }
       if ((S.type === 'cylinder' || S.type === 'sphere' || S.type === 'torus') && !(S.r > tol * 5 && S.r < mesh.diag * 100)) continue;
       if (S.type === 'sphere' && !(sphereNormals(mesh, tris[a].concat(tris[b])) && sphereWide(S, pts, tol))) continue;
-      if (!normalsFollow(mesh, S, tris[a].concat(tris[b])) || mostlyPlanar(mesh, tris[a].concat(tris[b]), tol)) continue;
+      if (planeInDisguise(mesh, S, tris[a].concat(tris[b]), tol)) continue;
       // Orientación: las normales de los triángulos deben seguir a la de la superficie.
       let sAll = 0, bad = 0, tot = 0;
       for (const r of [a, b]) for (const t of tris[r]) {
