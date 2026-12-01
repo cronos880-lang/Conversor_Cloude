@@ -450,7 +450,7 @@ export function sphereNormals(mesh, tris) {
 }
 /** Las normales de los triángulos siguen a las de la superficie (≤ 15° en el 95 % del área):
  * una cara plana con una tira de redondeo en el borde no es una esfera grande. */
-export function normalsFollow(mesh, S, tris) {
+export function normalsFollow(mesh, S, tris, frac = 0.95) {
   if (globalThis.process?.env?.NOFOLLOW) return true;
   const { V, T, N, A } = mesh; let ok = 0, tot = 0;
   // Tolerancia angular: 15° o la que impone el tamaño del triángulo sobre la curvatura (mallas gruesas).
@@ -462,7 +462,7 @@ export function normalsFollow(mesh, S, tris) {
     const lim = Math.max(15 * RAD, Math.min(40 * RAD, 0.6 * e / rad));
     tot += A[t]; if (Math.abs(n[0] * N[t * 3] + n[1] * N[t * 3 + 1] + n[2] * N[t * 3 + 2]) > Math.cos(lim)) ok += A[t];
   }
-  return ok >= 0.95 * tot;
+  return ok >= frac * tot;
 }
 /** Cara casi plana (con tiras de redondeo en el borde) tomada por una esfera o un cilindro de
  * radio mayor que 1,5 veces la anchura de la región: las normales de la malla no siguen a la superficie. */
@@ -474,7 +474,7 @@ export function planeInDisguise(mesh, S, tris, tol) {
   for (const v of vs) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[i][j] += (V[v * 3 + i] - c[i]) * (V[v * 3 + j] - c[j]) / vs.size;
   const w = 2 * Math.sqrt(3 * Math.max(0, eigSym3(M).values[1]));
   // Solo superficies muy abiertas respecto a la región (radio mayor que 1,5 veces su anchura).
-  return S.r > 1.5 * w && !normalsFollow(mesh, S, tris);
+  return S.r > 1.5 * w && !normalsFollow(mesh, S, tris, 0.9);
 }
 let pinchStamp = 0;
 /** ¿Hay algún vértice donde el contorno de la cara (conjunto de triángulos) se toca a sí mismo? */
