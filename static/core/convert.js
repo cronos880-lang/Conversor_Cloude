@@ -7,6 +7,7 @@ import { validate, reexport } from './validate.js';
 import { findExtrusions } from './extrude.js';
 import { regularize } from './regularize.js';
 import { exactFacetJoins } from './seam.js';
+import { recoverFacets, fitSimple } from './recover.js';
 
 // Dividir caras que fallan: desactivado (en el chasis un trozo de toro se interpretaba al revés).
 const SPLIT_FACES = !!globalThis.process?.env?.SPLIT_FACES;
@@ -74,11 +75,22 @@ function prepare(positions, scale, onStatus, tolFactor = 1) {
   const comp = components(mesh);
   onStatus('Reconociendo superficies…');
   const seg = segment(mesh, tolFactor !== 1 ? { tol: Math.min(0.06, defaultTolerance(mesh) * tolFactor) } : {});
+  if (!globalThis.process?.env?.NORECOVER) recoverFacets(mesh, seg);
   mergeSameSurfaces(mesh, seg);
   findExtrusions(mesh, seg);
   mergeSameSurfaces(mesh, seg);
   if (!globalThis.process?.env?.NOREG) regularize(mesh, seg);
-  if (!globalThis.process?.env?.NOODDTORUS) { const odd = oddTori(mesh, seg); if (odd.size) demote(mesh, seg, odd); }
+  if (!globalThis.process?.env?.NOODDTORUS) {
+    const odd = oddTori(mesh, seg);
+    // Antes de pasar a facetas, probar la zona como cilindro, esfera o cono (p. ej. la pared de un
+    // aro que el reconocedor tomó por un toro de tubo enorme).
+    for (const r of [...odd]) {
+      const comp = []; for (let t = 0; t < mesh.nt; t++) if (seg.reg[t] === r) comp.push(t);
+      const fit = fitSimple(mesh, comp, seg.tol);
+      if (fit) { seg.prims[r] = { ...seg.prims[r], S: fit.S, sign: fit.sign, res: fit.w }; odd.delete(r); }
+    }
+    if (odd.size) demote(mesh, seg, odd);
+  }
   return { mesh, comp, seg };
 }
 

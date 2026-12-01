@@ -92,11 +92,15 @@ export function validate(oc, stepText, brep, regionArea) {
     const slack = 5e-4 * total + 0.02;
     const byRegion = new Map();
     brep.faces.forEach((f, i) => { if (!f.loops.length) return; const e = byRegion.get(f.region) || { area: 0, seen: true }; e.area += got[i]; e.seen = e.seen && !!seen[i]; byRegion.set(f.region, e); });
+    // Caras cuyos bordes son todos curvas exactas (arcos y rectas): su área real puede diferir más de
+    // la de sus triángulos (en un contacto tangente la malla reparte la franja con las vecinas).
+    const exactRegion = new Map();
+    for (const f of brep.faces) { if (!f.loops.length) continue; const ok = f.loops.every(l => l.every(r => { const e = brep.edges[r.edge]; return !e.poly && (e.curve.type === 'circle' || e.curve.type === 'line'); })); exactRegion.set(f.region, (exactRegion.get(f.region) ?? true) && ok); }
     for (const [region, e] of byRegion) {
-      const want = regionArea[region];
+      const want = regionArea[region], rel = exactRegion.get(region) ? 0.5 : 0.2;
       if (e.seen && (e.area < 0 || e.area > 2.5 * want + slack)) (result.gross = result.gross || new Set()).add(region);
       // Área negativa: la cara se lee al revés (Onshape la interpreta como su complemento).
-      if (!e.seen || e.area < -1e-9 || Math.abs(e.area - want) > 0.2 * want + slack) { result.bad.add(region); if (!result.reason.has(region)) result.reason.set(region, 'area'); (result.why = result.why || []).push([region, e.seen, +want.toFixed(4), +e.area.toFixed(4)]); }
+      if (!e.seen || e.area < -1e-9 || Math.abs(e.area - want) > rel * want + slack) { result.bad.add(region); if (!result.reason.has(region)) result.reason.set(region, 'area'); (result.why = result.why || []).push([region, e.seen, +want.toFixed(4), +e.area.toFixed(4)]); }
     }
     result.unmatched = unmatched.length;
     return result;
