@@ -26,6 +26,20 @@ export function toBspline(mesh, seg, regions) {
     }
     return out;
   };
+  // Triángulos de fuera de la zona rodeados por completo por ella (agujeros), hasta `cap`.
+  const enclosed = (zoneSet, cap) => {
+    const seen = new Set(), out = [];
+    for (const t of zoneSet) for (let k = 0; k < 3; k++) {
+      const w = (adj[t * 3 + k] / 3) | 0; if (zoneSet.has(w) || seen.has(w)) continue;
+      const comp = [w]; seen.add(w); let open = false;
+      for (let i = 0; i < comp.length && !open; i++) for (let j = 0; j < 3; j++) {
+        const u = (adj[comp[i] * 3 + j] / 3) | 0; if (zoneSet.has(u) || seen.has(u)) continue;
+        seen.add(u); comp.push(u); if (comp.length > cap) { open = true; break; }
+      }
+      if (!open) out.push(...comp);
+    }
+    return out;
+  };
   // Ajuste de un conjunto de triángulos: true si queda cubierto por caras B-spline.
   const fitZone = (zone, inZone, group) => {
     // Esquinas del contorno: vértices donde cambia la cara vecina.
@@ -36,7 +50,13 @@ export function toBspline(mesh, seg, regions) {
     }
     const corners = new Set();
     for (const [a, b] of outNext) if (outReg.has(b) && outReg.get(b) !== outReg.get(a)) corners.add(b);
-    const fit = fitBspline(mesh, zone, tol, { corners });
+    let fit = fitBspline(mesh, zone, tol, { corners });
+    // Zona con agujeros (p. ej. un anillo alrededor de una cara pequeña): la superficie se ajusta
+    // sobre la zona con los agujeros rellenos; la cara conserva su contorno interior.
+    if (!fit && !globalThis.process?.env?.NOHOLEFILL) {
+      const holes = enclosed(zoneSet, zone.length);
+      if (holes.length) fit = fitBspline(mesh, zone.concat(holes), tol, { corners });
+    }
     if (!fit) return null;
     return { S: fit.S, sign: fit.sign, res: fit.res, bspline: true, from: group.map(r => prims[r].S.type) };
   };
@@ -82,6 +102,19 @@ export function toBspline(mesh, seg, regions) {
     const curved = new Set(g.filter(r => prims[r].S.type !== 'plane'));
     for (const c of groups(curved)) if (!tryGroup(c) && c.length > 1) for (const r of c) tryGroup([r]);
     for (const r of g) if (!done.has(r) && !curved.has(r)) tryGroup([r]);
+  }
+  // Región curva que sigue sin superficie: unida a una cara curva vecina (que también se
+  // sustituye), empezando por la que comparte más borde.
+  if (!globalThis.process?.env?.NOBSUNION) for (const r of regions) {
+    if (done.has(r) || prims[r].S.type === 'plane') continue;
+    const share = new Map();
+    for (const t of tris.get(r)) for (let k = 0; k < 3; k++) { const q = reg[(adj[t * 3 + k] / 3) | 0]; if (q !== r) share.set(q, (share.get(q) || 0) + 1); }
+    const near = [...share].filter(([q]) => !done.has(q) && prims[q] && !prims[q].facet && !prims[q].bspline && !['plane', 'bspline'].includes(prims[q].S.type)).sort((a, b) => b[1] - a[1]).slice(0, 3);
+    for (const [q] of near) {
+      if (!tris.has(q)) { const l = []; for (let t = 0; t < nt; t++) if (reg[t] === q) l.push(t); tris.set(q, l); }
+      if (tris.get(q).length + tris.get(r).length > MAX_TRIS) continue;
+      if (tryGroup([r, q])) break;
+    }
   }
   return done;
 }
