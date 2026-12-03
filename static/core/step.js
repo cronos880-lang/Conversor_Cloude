@@ -141,7 +141,7 @@ export function writeStep(brep, name = 'pieza', uncertainty = 1e-6, options = {}
       }
       case 'torus': {
         const x = seamDir(S.c, S.a, f);
-        if (S.r > 0.98 * S.R && !globalThis.process?.env?.NOSPINDLE) { const rev = spindle(S, x, f); if (rev) return rev; }
+        if (S.r > (Number(globalThis.process?.env?.SPINDLEK) || 0.98) * S.R && !globalThis.process?.env?.NOSPINDLE) { const rev = spindle(S, x, f); if (rev) return rev; }
         return add_(`TOROIDAL_SURFACE('',#${axis2(S.c, S.a, x)},${num(S.R)},${num(S.r)})`);
       }
       case 'extrusion': {

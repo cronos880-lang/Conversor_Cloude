@@ -164,12 +164,15 @@ export function buildBrep(mesh, seg, comp, options = {}) {
       const far = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) > 2 * tol;
       pts = trimBehind(pts, SA, SB, far(pts[0], P(vs[0])), far(pts[pts.length - 1], P(vs[vs.length - 1])));
     }
+    // Puntos proyectados que retroceden (ruido a lo largo de la intersección): la spline por
+    // ellos haría bucles diminutos y el contorno de la cara se cruzaría consigo mismo.
+    const smooth = pts.length > 3 && !globalThis.process?.env?.NOBACK ? noBacktrack(pts) : pts;
     let fit = null;
     // En caras degradadas a contorno poligonal se conservan los contactos tangentes exactos (vuelta completa).
     if (polyFaces.has(A) || polyFaces.has(B)) { if (closed && !prims[A].facet && !prims[B].facet && !globalThis.process?.env?.NOKEEPEXACT) fit = exactCurve(pts, closed, SA, SB, tol, true); }
     else {
-      fit = fitCurve(pts, closed, SA, SB, tol); if (!fit.ok) fit = null;
-      if (!fit && !globalThis.process?.env?.NOSMOOTH) fit = smoothCurve(pts, closed, SA, SB, tol, Math.max(0.1, 8 * tol));
+      fit = fitCurve(smooth, closed, SA, SB, tol); if (!fit.ok) fit = null;
+      if (!fit && !globalThis.process?.env?.NOSMOOTH) fit = smoothCurve(smooth, closed, SA, SB, tol, Math.max(0.1, 8 * tol));
     }
     chainInfo.push({ A: SA.type, B: SB.type, kind: fit ? fit.curve.type : 'poly', n: pts.length, closed, len: +Math.hypot(...pts[0].map((x, i) => x - pts[pts.length - 1][i])).toFixed(3), resA: +(prims[A].res || 0).toExponential(1), resB: +(prims[B].res || 0).toExponential(1) });
     if (fit) { edges.push({ v0, v1, curve: fit.curve, dev: fit.dev, n: pts.length, A, B }); return [edges.length - 1]; }
@@ -266,4 +269,23 @@ export function buildBrep(mesh, seg, comp, options = {}) {
   }
   void cross;
   return { vertices, edges, faces: faces.concat(extra), shells, chainInfo };
+}
+
+const BACKCOS = Number(globalThis.process?.env?.BACKCOS ?? -0.5);
+/** Quita los puntos intermedios en los que la cadena vuelve atrás (giro de más de 120°). */
+function noBacktrack(pts) {
+  let list = pts;
+  for (let pass = 0; pass < 20; pass++) {
+    const kept = [list[0]];
+    for (let i = 1; i < list.length - 1; i++) {
+      const a = kept[kept.length - 1], b = list[i], c = list[i + 1];
+      const d = (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) + (b[2] - a[2]) * (c[2] - b[2]);
+      const ab = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]), bc = Math.hypot(c[0] - b[0], c[1] - b[1], c[2] - b[2]);
+      if (!(d < BACKCOS * ab * bc)) kept.push(b);
+    }
+    kept.push(list[list.length - 1]);
+    if (kept.length === list.length || kept.length < 3) return kept.length >= 2 ? kept : list;
+    list = kept;
+  }
+  return list;
 }
