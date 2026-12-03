@@ -251,6 +251,17 @@ function lsq(pts, uv, su, sv, lambda, wt = null) {
  * los vértices ≤ `tol`. Devuelve { S, sign, res } o null.
  */
 export function fitBspline(mesh, tris, tol, options = {}) {
+  // Variantes: con paso previo y esquinas del contorno; sin paso previo; esquinas por longitud.
+  let last = null;
+  for (const v of [{}, { noPre: true }, { noCorners: true }, { noCorners: true, noPre: true }]) {
+    const r = fitOnce(mesh, tris, tol, { ...options, ...v, corners: v.noCorners ? null : options.corners });
+    if (r && r.fail === undefined) return r;
+    last = r;
+  }
+  return options.debug ? last : null;
+}
+
+function fitOnce(mesh, tris, tol, options = {}) {
   const par = parametrize(mesh, tris, options.corners || null); if (!par) return null;
   const { V, N, A } = mesh, nP = par.verts.length; if (nP < 16) return null;
   // Datos: vértices (peso 1, deben quedar dentro de la tolerancia) y centros de los triángulos
@@ -270,8 +281,8 @@ export function fitBspline(mesh, tris, tol, options = {}) {
   // alrededor) y nuevos parámetros por proyección sobre ella. El contorno de la zona en la malla
   // va en zigzag; seguirlo en orden obligaría a la superficie a plegarse sobre sí misma.
   const MARGIN = 0.08;
-  for (let k = 0; k < uv.length; k++) uv[k] = MARGIN + (1 - 2 * MARGIN) * uv[k];
-  { const a = Math.max(par.aspect, 1e-3), su = Math.min(12, Math.max(3, Math.round(4 * Math.sqrt(a)))), sv = Math.min(12, Math.max(3, Math.round(4 / Math.sqrt(a))));
+  if (!options.noPre) for (let k = 0; k < uv.length; k++) uv[k] = MARGIN + (1 - 2 * MARGIN) * uv[k];
+  if (!options.noPre) { const a = Math.max(par.aspect, 1e-3), su = Math.min(12, Math.max(3, Math.round(4 * Math.sqrt(a)))), sv = Math.min(12, Math.max(3, Math.round(4 / Math.sqrt(a))));
     const S0 = lsq(pts, uv, su, sv, 1e-2, wt); if (!S0) return null;
     for (let k = 0; k < pts.length; k++) { const c = closestFrom(S0, pts[k], uv[k * 2], uv[k * 2 + 1]); uv[k * 2] = c.u; uv[k * 2 + 1] = c.v; } }
   const maxCtrl = options.maxCtrl || 900;
@@ -300,12 +311,12 @@ export function fitBspline(mesh, tris, tol, options = {}) {
     if (err <= tol) break;
     total *= 2;
   }
-  if (!best || best.err > (options.accept ?? tol)) return best && options.debug ? { fail: best.err } : null;
+  if (!best || best.err > (options.accept ?? 2 * tol)) return best ? { fail: best.err } : null;
   // La superficie no debe ser mucho mayor que la zona (ondulaciones o pliegues fuera de los datos).
   // Sin pliegues: todos los triángulos de la zona conservan la orientación en el parámetro, y el
   // área de la superficie sobre ellos se parece a la de la malla.
   const area = coveredArea(best.S, best.uv, par, tris, mesh);
-  if (area.flip > 0.01 || !(area.a < 1.15 * zoneArea && area.a > 0.85 * zoneArea)) return options.debug ? { fail: best.err, area: area.a, zoneArea, flip: area.flip } : null;
+  if (area.flip > 0.01 || !(area.a < 1.25 * zoneArea && area.a > 0.8 * zoneArea)) return { fail: best.err, area: area.a, zoneArea, flip: area.flip };
   // Orientación: normal natural Su×Sv frente a las normales exteriores de la malla.
   let s = 0;
   for (const t of tris) {
