@@ -111,6 +111,11 @@ export function writeStep(brep, name = 'pieza', uncertainty = 1e-6, options = {}
         const curve = add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${pts}),.UNSPECIFIED.,.F.,.F.,(${c.mults.join(',')}),(${c.knots.map(num).join(',')}),.UNSPECIFIED.)`);
         return add_(`SURFACE_OF_LINEAR_EXTRUSION('',#${curve},#${add_(`VECTOR('',#${dir(S.d)},1.)`)})`);
       }
+      case 'bspline': {
+        const rows = [];
+        for (let i = 0; i < S.nu; i++) { const row = []; for (let j = 0; j < S.nv; j++) { const k = (i * S.nv + j) * 3; row.push('#' + pt([S.ctrl[k], S.ctrl[k + 1], S.ctrl[k + 2]])); } rows.push('(' + row.join(',') + ')'); }
+        return add_(`B_SPLINE_SURFACE_WITH_KNOTS('',${S.degree},${S.degree},(${rows.join(',')}),.UNSPECIFIED.,.F.,.F.,.F.,(${S.mu.join(',')}),(${S.mv.join(',')}),(${S.ku.map(num).join(',')}),(${S.kv.map(num).join(',')}),.UNSPECIFIED.)`);
+      }
       case 'cone': {
         // Situar el origen en el extremo ancho de la cara para que el radio sea positivo.
         let h = 0;

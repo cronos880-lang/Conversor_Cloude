@@ -1,4 +1,5 @@
 // Conversión completa: posiciones STL -> texto STEP con superficies analíticas.
+import { toBspline } from './freeform.js';
 import { buildMesh, components, dropFlatComponents, finishMesh } from './mesh.js';
 import { segment, demote, mergeSameSurfaces, splitRegion, defaultTolerance } from './segment.js';
 import { buildBrep } from './brep.js';
@@ -89,6 +90,8 @@ function prepare(positions, scale, onStatus, tolFactor = 1) {
       const fit = fitSimple(mesh, comp, seg.tol);
       if (fit) { seg.prims[r] = { ...seg.prims[r], S: fit.S, sign: fit.sign, res: fit.w }; odd.delete(r); }
     }
+    // Y si no, como superficie B-spline.
+    for (const r of toBspline(mesh, seg, odd)) odd.delete(r);
     if (odd.size) demote(mesh, seg, odd);
   }
   return { mesh, comp, seg };
@@ -208,6 +211,12 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
         }
         for (const q of neighbours.get(r) || []) if (!seg.prims[q].facet) { if (!polyFaces.has(q)) polyFaces.add(q); else toDemote.add(q); progress = true; }
       }
+    }
+    // Antes de pasar a facetas, las zonas curvas defectuosas se prueban como una cara B-spline.
+    if (toDemote.size) {
+      const cand = new Set([...toDemote].filter(r => !seg.prims[r].facet && seg.prims[r].S.type !== 'bspline'));
+      const covered = toBspline(mesh, seg, cand);
+      if (covered.size) { for (const r of covered) toDemote.delete(r); progress = true; if (trace) trace({ bspline: covered.size }); }
     }
     if (toDemote.size) {
       if (trace) { const cnt = new Map(); for (let t = 0; t < mesh.nt; t++) if (toDemote.has(seg.reg[t])) cnt.set(seg.reg[t], (cnt.get(seg.reg[t]) || 0) + 1); trace({ degradadas: [...cnt].map(([r, n]) => `${seg.prims[r].S.type}:${n}tri:${(check.reason.get(r) || '')}`) }); }

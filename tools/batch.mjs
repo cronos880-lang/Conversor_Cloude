@@ -15,7 +15,7 @@ for (const f of fs.readdirSync(dir).filter(f => /\.stl$/i.test(f) && (!only || f
     const r = await convertValidated(parseSTL(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.length)), oc, { name });
     const s = (performance.now() - t0) / 1000; const file = path.join(out, name + '.step'); fs.writeFileSync(file, r.step);
     const rep = r.report; const ty = rep.types, cu = rep.curves;
-    line += ` tri=${String(rep.triangles).padStart(6)} caras=${String(rep.faces).padStart(5)} [pl ${ty.plane || 0} ci ${ty.cylinder || 0} co ${ty.cone || 0} es ${ty.sphere || 0} to ${ty.torus || 0}] spl=${cu.bspline || 0} poli=${cu.poly || 0} rondas=${rep.rounds} degr=${rep.demoted} dev=${rep.edgeDeviation.toExponential(0)} ${s.toFixed(1)}s ${(r.step.length / 1024) | 0}KB`;
+    line += ` tri=${String(rep.triangles).padStart(6)} caras=${String(rep.faces).padStart(5)} [pl ${ty.plane || 0} ci ${ty.cylinder || 0} co ${ty.cone || 0} es ${ty.sphere || 0} to ${ty.torus || 0} bs ${ty.bspline || 0}] spl=${cu.bspline || 0} poli=${cu.poly || 0} rondas=${rep.rounds} degr=${rep.demoted} dev=${rep.edgeDeviation.toExponential(0)} ${s.toFixed(1)}s ${(r.step.length / 1024) | 0}KB`;
     let chk; try { chk = JSON.parse(execFileSync('python3', [new URL('./check_step.py', import.meta.url).pathname, file, String(rep.volume), String(rep.area)], { encoding: 'utf8', timeout: 120000 }).trim().split('\n').pop()); } catch (e) { chk = { error: 'lectura fallida' }; }
     const good = chk.valid && chk.solids >= 1 && Math.abs(chk['vol_err_%']) < 2 && Math.abs(chk['area_err_%']) < 2;
     line += ` | OCC ${good ? 'OK ' : 'MAL'} valid=${chk.valid} sol=${chk.solids} caras=${chk.faces} bad=${chk.bad_faces} vol=${chk['vol_err_%']}% area=${chk['area_err_%']}% ${chk.read_s}s ${chk.error || ''}`;

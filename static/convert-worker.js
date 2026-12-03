@@ -1,12 +1,12 @@
 // Conversión STL -> STEP en un Worker: reconoce superficies analíticas (planos,
-// cilindros, conos, esferas, toros y superficies extruidas), escribe el STEP y lo valida
+// cilindros, conos, esferas, toros, superficies extruidas y superficies libres B-spline), escribe el STEP y lo valida
 // con Open CASCADE. Recibe el STL tal cual (binario o ASCII) o las posiciones ya leídas.
 import initOpenCascade from './vendor/replicad_single.js';
 import { convertValidated } from './core/convert.js';
 import { parseSTL } from './core/mesh.js';
 
 export const MAX_TRIANGLES = 400000;
-const NAMES = { plane: ['plano', 'planos'], cylinder: ['cilindro', 'cilindros'], cone: ['cono', 'conos'], sphere: ['esfera', 'esferas'], torus: ['toro', 'toros'], extrusion: ['superficie extruida', 'superficies extruidas'] };
+const NAMES = { plane: ['plano', 'planos'], cylinder: ['cilindro', 'cilindros'], cone: ['cono', 'conos'], sphere: ['esfera', 'esferas'], torus: ['toro', 'toros'], extrusion: ['superficie extruida', 'superficies extruidas'], bspline: ['superficie libre (B-spline)', 'superficies libres (B-spline)'] };
 
 function summary(report) {
   const parts = Object.keys(NAMES).filter(k => report.types[k]).map(k => `${report.types[k]} ${NAMES[k][report.types[k] === 1 ? 0 : 1]}`);

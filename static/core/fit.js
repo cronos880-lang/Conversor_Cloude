@@ -1,3 +1,4 @@
+import { closest as bsClosest } from './bspline.js';
 // Ajuste de primitivas analíticas (cilindro, cono, esfera, toro) a puntos de la malla.
 
 export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -73,6 +74,13 @@ function extrusionEval(S, x) {
   return { d: (px - bx) * nx + (py - by) * ny, n };
 }
 
+/** Punto más cercano de una superficie B-spline (se recuerda el último: dist y normalAt van en pareja). */
+function bsAt(S, x) {
+  const c = S._last;
+  if (c && c.x[0] === x[0] && c.x[1] === x[1] && c.x[2] === x[2]) return c.r;
+  const r = bsClosest(S, x); S._last = { x: [x[0], x[1], x[2]], r }; return r;
+}
+
 // ---------------------------------------------------------------- distancias
 
 /** Distancia con signo de x a la primitiva (positiva hacia la normal natural). */
@@ -95,6 +103,7 @@ export function dist(S, x) {
       return Math.hypot(rho - S.R, h) - S.r;
     }
     case 'extrusion': return extrusionEval(S, x).d;
+    case 'bspline': return bsAt(S, x).d;
   }
   throw new Error('tipo');
 }
@@ -114,6 +123,7 @@ export function normalAt(S, x) {
       return unit(add(mul(rad, rho - S.R), mul(S.a, h)));
     }
     case 'extrusion': return extrusionEval(S, x).n;
+    case 'bspline': return bsAt(S, x).n;
   }
   throw new Error('tipo');
 }
