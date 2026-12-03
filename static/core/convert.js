@@ -170,6 +170,10 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     // admiten otros programas CAD (Onshape/Parasolid) se trata como defectuosa.
     for (const r of looseRegions(out.brep, seg.prims, EDGE_LIMIT, regionArea)) { check.bad.add(r); if (!check.reason.has(r)) check.reason.set(r, 'holgura'); }
     const volumeOk = Math.abs(check.volume - mesh.volume) <= 0.02 * Math.abs(mesh.volume);
+    // Volumen descuadrado sin caras señaladas: las de mayor diferencia de área (no facetas).
+    if (!volumeOk && check.valid && !check.bad.size && check.mismatch && !globalThis.process?.env?.NOMISMATCH) {
+      for (const [r] of check.mismatch.filter(([r]) => !seg.prims[r].facet).slice(0, 3)) { check.bad.add(r); check.reason.set(r, 'area'); }
+    }
     const areaOk = Math.abs(check.area - mesh.area) <= 0.02 * mesh.area;
     const solid = check.valid && volumeOk && areaOk;
     if (trace) trace({ round: rounds, ms: Math.round(performance.now() - t0), valid: check.valid, readable: check.readable, faces: check.faces, mine: out.report.faces, unmatched: check.unmatched, free: check.free, bad: [...check.bad].slice(0, 12), nbad: check.bad.size, vol: +(check.volume / mesh.volume).toFixed(4), area: +(check.area / mesh.area).toFixed(4), error: check.error, why: (check.why || []).slice(0, 6).map(w => w.concat(seg.prims[w[0]].S.type)), kinds: (() => { const k = {}; for (const r of check.bad) { const key = (seg.prims[r].facet ? 'faceta' : seg.prims[r].S.type) + ':' + (check.reason.get(r) || '?'); k[key] = (k[key] || 0) + 1; } return k; })() });

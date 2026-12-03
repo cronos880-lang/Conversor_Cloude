@@ -81,6 +81,40 @@ export function writeStep(brep, name = 'pieza', uncertainty = 1e-6, options = {}
     return best > 30 * Math.PI / 180 ? add(mul(e1, Math.cos(at)), mul(e2, Math.sin(at))) : null;
   };
   const seamDir = (o, a, f) => (f.seamAway ? seamAway(o, a, f) : (!globalThis.process?.env?.NOSEAM && seamGap(o, a, f)) || perp(a));
+  // Toro en huso (tubo mayor que el radio del anillo): la superficie completa se corta a sí misma
+  // y otros CAD la rechazan. Se escribe como superficie de revolución del arco del perfil que la
+  // cara usa de verdad (misma geometría), con el arco como B-spline cúbica (tramos de Bézier).
+  const spindle = (S, x, f) => {
+    const a = S.a, phis = [];
+    for (const loop of f.loops) for (const ref of loop) for (const p of edgeSamples(brep.edges[ref.edge])) {
+      const d = sub(p, S.c), h = dot(d, a), rho = Math.hypot(...sub(d, mul(a, h)));
+      phis.push(Math.atan2(h, rho - S.R));
+    }
+    if (phis.length < 2) return null;
+    phis.sort((p, q) => p - q);
+    let gap = 2 * Math.PI - (phis[phis.length - 1] - phis[0]), from = phis[0], to = phis[phis.length - 1];
+    for (let i = 0; i + 1 < phis.length; i++) { const g = phis[i + 1] - phis[i]; if (g > gap) { gap = g; from = phis[i + 1]; to = phis[i] + 2 * Math.PI; } }
+    // Margen de 3° a cada lado, sin llegar al eje (radio del perfil > 0).
+    const m = 3 * Math.PI / 180;
+    from -= m; to += m;
+    // El perfil (R + r cos φ) no debe llegar al eje: recortar el arco antes de tocarlo.
+    const safe = phi => S.R + S.r * Math.cos(phi) > 1e-3 * S.r;
+    while (!safe(from) && from < to) from += 0.5 * Math.PI / 180;
+    while (!safe(to) && to > from) to -= 0.5 * Math.PI / 180;
+    for (let k = 1; k < 64; k++) if (!safe(from + (to - from) * k / 64)) return null;
+    if (!(to - from > 1e-3)) return null;
+    const n = Math.max(2, Math.ceil((to - from) / (15 * Math.PI / 180))), dphi = (to - from) / n, k = (4 / 3) * Math.tan(dphi / 4) * S.r;
+    const P = phi => add(S.c, add(mul(x, S.R + S.r * Math.cos(phi)), mul(a, S.r * Math.sin(phi))));
+    const Tg = phi => add(mul(x, -Math.sin(phi)), mul(a, Math.cos(phi)));
+    const ctrl = [P(from)], knots = [0], mults = [4];
+    for (let i = 0; i < n; i++) {
+      const p0 = from + i * dphi, p1 = p0 + dphi;
+      ctrl.push(add(P(p0), mul(Tg(p0), k)), sub(P(p1), mul(Tg(p1), k)), P(p1));
+      knots.push(i + 1); mults.push(i + 1 === n ? 4 : 3);
+    }
+    const curve = add_(`B_SPLINE_CURVE_WITH_KNOTS('',3,(${ctrl.map(p => '#' + pt(p)).join(',')}),.UNSPECIFIED.,.F.,.F.,(${mults.join(',')}),(${knots.map(num).join(',')}),.UNSPECIFIED.)`);
+    return add_(`SURFACE_OF_REVOLUTION('',#${curve},#${add_(`AXIS1_PLACEMENT('',#${pt(S.c)},#${dir(a)})`)})`);
+  };
   const surface = (S, f) => {
     switch (S.type) {
       case 'plane': { const o = mul(S.n, S.d); return add_(`PLANE('',#${axis2(o, S.n, perp(S.n))})`); }
@@ -105,7 +139,11 @@ export function writeStep(brep, name = 'pieza', uncertainty = 1e-6, options = {}
         }
         return add_(`SPHERICAL_SURFACE('',#${axis2(S.c, a, x)},${num(S.r)})`);
       }
-      case 'torus': return add_(`TOROIDAL_SURFACE('',#${axis2(S.c, S.a, seamDir(S.c, S.a, f))},${num(S.R)},${num(S.r)})`);
+      case 'torus': {
+        const x = seamDir(S.c, S.a, f);
+        if (S.r > 0.98 * S.R && !globalThis.process?.env?.NOSPINDLE) { const rev = spindle(S, x, f); if (rev) return rev; }
+        return add_(`TOROIDAL_SURFACE('',#${axis2(S.c, S.a, x)},${num(S.R)},${num(S.r)})`);
+      }
       case 'extrusion': {
         const c = S.curve, pts = c.ctrl.map(p => '#' + pt(p)).join(',');
         const curve = add_(`B_SPLINE_CURVE_WITH_KNOTS('',${c.degree},(${pts}),.UNSPECIFIED.,.F.,.F.,(${c.mults.join(',')}),(${c.knots.map(num).join(',')}),.UNSPECIFIED.)`);

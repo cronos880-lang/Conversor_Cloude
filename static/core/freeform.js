@@ -1,6 +1,7 @@
 // Zonas de formas libres: regiones que no encajan en superficies analíticas (y que de otro modo
 // acabarían en facetas) se agrupan por vecindad y se sustituyen por una única cara B-spline.
 import { fitBspline } from './bspline.js';
+import { eigSym3 } from './fit.js';
 
 const MAX_TRIS = 30000;
 
@@ -25,24 +26,54 @@ export function toBspline(mesh, seg, regions) {
     }
     return out;
   };
-  const tryGroup = group => {
-    const zone = group.flatMap(r => tris.get(r)); if (zone.length < 8 || zone.length > MAX_TRIS) return false;
-    const inZone = new Set(group);
+  // Ajuste de un conjunto de triángulos: true si queda cubierto por caras B-spline.
+  const fitZone = (zone, inZone, group) => {
     // Esquinas del contorno: vértices donde cambia la cara vecina.
-    const outNext = new Map(), outReg = new Map();
+    const outNext = new Map(), outReg = new Map(), zoneSet = new Set(zone);
     for (const t of zone) for (let k = 0; k < 3; k++) {
-      const h = t * 3 + k, o = reg[(adj[h] / 3) | 0]; if (inZone.has(o)) continue;
-      outNext.set(T[h], T[t * 3 + (k + 1) % 3]); outReg.set(T[h], o);
+      const h = t * 3 + k, w = (adj[h] / 3) | 0; if (zoneSet.has(w)) continue;
+      outNext.set(T[h], T[t * 3 + (k + 1) % 3]); outReg.set(T[h], inZone.has(reg[w]) ? -1 : reg[w]);
     }
     const corners = new Set();
     for (const [a, b] of outNext) if (outReg.has(b) && outReg.get(b) !== outReg.get(a)) corners.add(b);
     const fit = fitBspline(mesh, zone, tol, { corners });
-    if (!fit) return false;
-    const id = prims.length;
-    prims.push({ S: fit.S, sign: fit.sign, res: fit.res, bspline: true, from: group.map(r => prims[r].S.type) });
-    for (const t of zone) reg[t] = id;
+    if (!fit) return null;
+    return { S: fit.S, sign: fit.sign, res: fit.res, bspline: true, from: group.map(r => prims[r].S.type) };
+  };
+  const commit = (parts, group) => {
+    for (const { zone, prim } of parts) { const id = prims.length; prims.push(prim); for (const t of zone) reg[t] = id; }
     for (const r of group) done.add(r);
     return true;
+  };
+  // Zona en anillo o tubo (no es un disco): se corta en sectores alrededor de su eje.
+  const sectors = (zone, inZone, group) => {
+    const { V, N, A } = mesh, c = [0, 0, 0]; let w = 0;
+    const cen = t => { const a = T[t * 3] * 3, b = T[t * 3 + 1] * 3, d = T[t * 3 + 2] * 3; return [(V[a] + V[b] + V[d]) / 3, (V[a + 1] + V[b + 1] + V[d + 1]) / 3, (V[a + 2] + V[b + 2] + V[d + 2]) / 3]; };
+    for (const t of zone) { const p = cen(t); for (let i = 0; i < 3; i++) c[i] += A[t] * p[i]; w += A[t]; }
+    for (let i = 0; i < 3; i++) c[i] /= w;
+    // Eje: dirección en la que menos varían las normales (como en un cilindro).
+    const M = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (const t of zone) for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) M[i][j] += A[t] * N[t * 3 + i] * N[t * 3 + j];
+    const e = eigSym3(M).vectors, ax = e[0], e1 = e[2], e2 = [ax[1] * e1[2] - ax[2] * e1[1], ax[2] * e1[0] - ax[0] * e1[2], ax[0] * e1[1] - ax[1] * e1[0]];
+    const ang = zone.map(t => { const p = cen(t), d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]]; return Math.atan2(d[0] * e2[0] + d[1] * e2[1] + d[2] * e2[2], d[0] * e1[0] + d[1] * e1[1] + d[2] * e1[2]); });
+    for (const k of [2, 3, 4, 6]) for (const off of [0, Math.PI / k]) {
+      const parts = [];
+      for (let s = 0; s < k; s++) {
+        const sub = zone.filter((t, i) => { let a = ang[i] + Math.PI - off; a = ((a % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI); return Math.floor(a / (2 * Math.PI / k)) === s; });
+        const prim = sub.length >= 8 ? fitZone(sub, inZone, group) : null;
+        if (!prim) break;
+        parts.push({ zone: sub, prim });
+      }
+      if (parts.length === k) return parts;
+    }
+    return null;
+  };
+  const tryGroup = group => {
+    const zone = group.flatMap(r => tris.get(r)); if (zone.length < 8 || zone.length > MAX_TRIS) return false;
+    const inZone = new Set(group), prim = fitZone(zone, inZone, group);
+    if (prim) return commit([{ zone, prim }], group);
+    const parts = sectors(zone, inZone, group);
+    return parts ? commit(parts, group) : false;
   };
   // Primero cada grupo conexo entero; si no admite una superficie, sus partes curvas y, por
   // último, cada región por separado.

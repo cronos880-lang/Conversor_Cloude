@@ -96,6 +96,10 @@ export function validate(oc, stepText, brep, regionArea) {
     // la de sus triángulos (en un contacto tangente la malla reparte la franja con las vecinas).
     const exactRegion = new Map();
     for (const f of brep.faces) { if (!f.loops.length) continue; const ok = f.loops.every(l => l.every(r => { const e = brep.edges[r.edge]; return !e.poly && (e.curve.type === 'circle' || e.curve.type === 'line'); })); exactRegion.set(f.region, (exactRegion.get(f.region) ?? true) && ok); }
+    // Diferencias de área menores (por debajo del margen), de mayor a menor: si el volumen no
+    // cuadra sin ninguna cara señalada, son las sospechosas.
+    result.mismatch = [...byRegion].filter(([r, e]) => e.seen && Math.abs(e.area - regionArea[r]) > 0.03 * regionArea[r] + slack)
+      .map(([r, e]) => [r, e.area - regionArea[r]]).sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
     for (const [region, e] of byRegion) {
       const want = regionArea[region], rel = exactRegion.get(region) ? 0.5 : 0.2;
       if (e.seen && (e.area < 0 || e.area > 2.5 * want + slack)) (result.gross = result.gross || new Set()).add(region);
