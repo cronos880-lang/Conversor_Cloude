@@ -57,31 +57,28 @@ const crossN = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], 
 
 /** Punto más cercano de la superficie a x: { u, v, p, n, d } (d con signo según la normal Su×Sv). */
 export function closest(S, x) {
-  // Arranque: la muestra más cercana de la rejilla precalculada.
-  const G = S.grid, m = S.gridN; let best = Infinity, bi = 0;
-  for (let i = 0; i < G.length; i += 3) { const d = (G[i] - x[0]) ** 2 + (G[i + 1] - x[1]) ** 2 + (G[i + 2] - x[2]) ** 2; if (d < best) { best = d; bi = i / 3; } }
-  let u = Math.floor(bi / (m + 1)) / m, v = (bi % (m + 1)) / m, e;
-  for (let it = 0; it < 30; it++) {
-    e = evalSurface(S, u, v);
-    const r = [e.p[0] - x[0], e.p[1] - x[1], e.p[2] - x[2]];
-    const a11 = e.su[0] ** 2 + e.su[1] ** 2 + e.su[2] ** 2, a22 = e.sv[0] ** 2 + e.sv[1] ** 2 + e.sv[2] ** 2;
-    const a12 = e.su[0] * e.sv[0] + e.su[1] * e.sv[1] + e.su[2] * e.sv[2];
-    const g1 = r[0] * e.su[0] + r[1] * e.su[1] + r[2] * e.su[2], g2 = r[0] * e.sv[0] + r[1] * e.sv[1] + r[2] * e.sv[2];
-    const det = a11 * a22 - a12 * a12; if (!(det > 1e-30)) break;
-    const du = -(a22 * g1 - a12 * g2) / det, dv = -(a11 * g2 - a12 * g1) / det;
-    const nu = Math.min(1, Math.max(0, u + du)), nv = Math.min(1, Math.max(0, v + dv));
-    const step = Math.abs(nu - u) + Math.abs(nv - v); u = nu; v = nv;
-    if (step < 1e-12) break;
+  // Arranque desde las tres muestras más cercanas de la rejilla (evita mínimos locales y
+  // bloqueos en el borde del dominio); se queda la mejor.
+  const G = S.grid, m = S.gridN, cand = [[Infinity, 0], [Infinity, 0], [Infinity, 0]];
+  for (let i = 0; i < G.length; i += 3) {
+    const d = (G[i] - x[0]) ** 2 + (G[i + 1] - x[1]) ** 2 + (G[i + 2] - x[2]) ** 2;
+    if (d < cand[2][0]) { cand[2] = [d, i / 3]; cand.sort((a, b) => a[0] - b[0]); }
   }
-  e = evalSurface(S, u, v);
+  let best = null;
+  for (const [, bi] of cand) {
+    const c = closestFrom(S, x, Math.floor(bi / (m + 1)) / m, (bi % (m + 1)) / m, 0, 30);
+    if (!best || c.dd < best.dd) best = c;
+    if (best.dd < 1e-9) break;
+  }
+  const e = evalSurface(S, best.u, best.v);
   let n = crossN(e.su, e.sv); const l = Math.hypot(n[0], n[1], n[2]) || 1; n = [n[0] / l, n[1] / l, n[2] / l];
   const r = [x[0] - e.p[0], x[1] - e.p[1], x[2] - e.p[2]], dd = Math.hypot(r[0], r[1], r[2]);
   const s = r[0] * n[0] + r[1] * n[1] + r[2] * n[2];
-  return { u, v, p: e.p, n, d: s >= 0 ? dd : -dd };
+  return { u: best.u, v: best.v, p: e.p, n, d: s >= 0 ? dd : -dd };
 }
 
 /** Rejilla de muestras para arrancar la búsqueda del punto más cercano. */
-function makeGrid(S, m = 24) {
+function makeGrid(S, m = 32) {
   const G = new Float64Array((m + 1) * (m + 1) * 3); let k = 0;
   for (let i = 0; i <= m; i++) for (let j = 0; j <= m; j++) { const p = evalSurface(S, i / m, j / m).p; G[k++] = p[0]; G[k++] = p[1]; G[k++] = p[2]; }
   S.grid = G; S.gridN = m;
@@ -345,9 +342,9 @@ function surfaceArea(S, m = 48) {
 }
 
 /** Proyección por Gauss-Newton desde (u, v) conocidos. */
-function closestFrom(S, x, u, v, lock = 0) {
+function closestFrom(S, x, u, v, lock = 0, iters = 12) {
   let e;
-  for (let it = 0; it < 12; it++) {
+  for (let it = 0; it < iters; it++) {
     e = evalSurface(S, u, v);
     const r = [e.p[0] - x[0], e.p[1] - x[1], e.p[2] - x[2]];
     const a11 = e.su[0] ** 2 + e.su[1] ** 2 + e.su[2] ** 2, a22 = e.sv[0] ** 2 + e.sv[1] ** 2 + e.sv[2] ** 2;

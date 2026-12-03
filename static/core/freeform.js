@@ -81,6 +81,7 @@ export function toBspline(mesh, seg, regions) {
     if (tryGroup(g) || g.length === 1) continue;
     const curved = new Set(g.filter(r => prims[r].S.type !== 'plane'));
     for (const c of groups(curved)) if (!tryGroup(c) && c.length > 1) for (const r of c) tryGroup([r]);
+    for (const r of g) if (!done.has(r) && !curved.has(r)) tryGroup([r]);
   }
   return done;
 }

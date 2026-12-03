@@ -30,6 +30,7 @@ function looseRegions(brep, prims, limit, regionArea = null) {
   for (const f of brep.faces) for (const loop of f.loops) for (const ref of loop) { const l = facesOf.get(ref.edge); if (l) l.push(f.region); else facesOf.set(ref.edge, [f.region]); }
   for (const [e, regs] of facesOf) {
     if (!(brep.edges[e].dev > limit)) continue;
+    if (globalThis.process?.env?.DEBUGLOOSE) { const E = brep.edges[e]; console.log('holgura', E.dev.toFixed(3), E.poly ? 'poli' : E.curve.type, regs.map(r => r + ':' + prims[r].S.type).join(' '), brep.vertices[E.v0].map(x => x.toFixed(2)).join(','), brep.vertices[E.v1].map(x => x.toFixed(2)).join(',')); }
     const cand = regs.filter(r => prims[r].S.type !== 'plane' && !prims[r].facet);
     if (!cand.length) continue;
     cand.sort((a, b) => regionArea[a] - regionArea[b]);
