@@ -35,9 +35,9 @@ export function validate(oc, stepText, brep, regionArea, ref = null) {
     oc.BRepGProp.SurfaceProperties(shape, props, false, false); result.area = props.Mass();
     props.delete();
     // La integración rápida de Open CASCADE se equivoca con caras de contorno complejo (bordes
-    // B-spline largos): si no cuadra con la malla, se repite con integración adaptativa.
-    if (ref && !PLAIN && Math.abs(result.volume - ref.volume) > 0.02 * Math.abs(ref.volume)) result.volume = precise(oc, shape, true);
-    if (ref && !PLAIN && Math.abs(result.area - ref.area) > 0.02 * ref.area) result.area = precise(oc, shape, false);
+    // B-spline largos): se repite con integración adaptativa.
+    // (Su error puede ir en cualquier sentido, así que en un sólido válido siempre se repite.)
+    if (ref && !PLAIN && result.valid) { result.volume = precise(oc, shape, true); result.area = precise(oc, shape, false); }
 
     // Vértices del B-rep -> caras que los usan.
     const vertexFaces = new Map();
@@ -86,7 +86,7 @@ export function validate(oc, stepText, brep, regionArea, ref = null) {
         let diff = Infinity;
         for (const [i, c] of votes) if (c === score) { const d = Math.abs(regionArea[brep.faces[i].region] - area) + (seen[i] ? 1e30 : 0); if (d < diff) { diff = d; best = i; } }
       }
-      if (best >= 0 && !PLAIN) { const want = regionArea[brep.faces[best].region]; if (Math.abs(area - want) > 0.03 * want + slack0) area = precise(oc, face, false); }
+      if (best >= 0 && !PLAIN) { const want = regionArea[brep.faces[best].region]; if (Math.abs(area - want) > 0.01 * want + slack0) area = precise(oc, face, false); }
       face.delete();
       if (best < 0) { unmatched.push({ ok, area }); continue; }
       faceRegion[index] = brep.faces[best].region;
