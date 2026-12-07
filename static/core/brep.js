@@ -209,6 +209,25 @@ export function buildBrep(mesh, seg, comp, options = {}) {
     return ref.forward ? list.map(e => ({ edge: e, forward: true })) : list.slice().reverse().map(e => ({ edge: e, forward: false }));
   }));
 
+  // Arcos de casi una vuelta entre vértices casi coincidentes: al leerlos, otros CAD pueden
+  // tomar el arco corto (la cara pierde su agujero). Se parten en dos por el punto medio.
+  if (!globalThis.process?.env?.NOARCSPLIT) {
+    const split = new Map();
+    edges.forEach((e, i) => {
+      const c = e.curve; if (c.type !== 'circle' || e.v0 === e.v1) return;
+      const y = cross(c.a, c.x), ang = p => { const d = [p[0] - c.c[0], p[1] - c.c[1], p[2] - c.c[2]]; return Math.atan2(dot3(d, y), dot3(d, c.x)); };
+      const t0 = ang(vertices[e.v0]); let t1 = ang(vertices[e.v1]); while (t1 <= t0) t1 += 2 * Math.PI;
+      if (t1 - t0 < 1.5 * Math.PI) return;
+      const tm = (t0 + t1) / 2, m = vertices.length;
+      vertices.push(add(c.c, add(mul(c.x, c.r * Math.cos(tm)), mul(y, c.r * Math.sin(tm)))));
+      split.set(i, edges.length); edges.push({ ...e, v0: m }); e.v1 = m;
+    });
+    if (split.size) for (const f of faces) f.loops = f.loops.map(loop => loop.flatMap(ref => {
+      const j = split.get(ref.edge); if (j === undefined) return [ref];
+      return ref.forward ? [ref, { edge: j, forward: true }] : [{ edge: j, forward: false }, ref];
+    }));
+  }
+
   // Envolventes: una por componente conexa de la malla.
   const shells = [];
   for (let c = 0; c < comp.count; c++) shells.push({ faces: [], volume: 0 });

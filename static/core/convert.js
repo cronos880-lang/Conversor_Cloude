@@ -145,7 +145,7 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
   const check_ = async (step, brep, regionArea) => {
     if (factory && !fresh) { onStatus('Preparando el motor CAD…'); oc = await factory(); }
     fresh = false;
-    const r = validate(oc, step, brep, regionArea);
+    const r = validate(oc, step, brep, regionArea, { volume: mesh.volume, area: mesh.area });
     // Tras un fallo interno el motor queda inutilizable: pedir uno nuevo la próxima vez.
     if (!factory || !(r.error || mesh_.nt > 50000)) fresh = true;
     return r;
@@ -177,7 +177,7 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     }
     const areaOk = Math.abs(check.area - mesh.area) <= 0.02 * mesh.area;
     const solid = check.valid && volumeOk && areaOk;
-    if (trace) trace({ round: rounds, ms: Math.round(performance.now() - t0), valid: check.valid, readable: check.readable, faces: check.faces, mine: out.report.faces, unmatched: check.unmatched, free: check.free, bad: [...check.bad].slice(0, 12), nbad: check.bad.size, vol: +(check.volume / mesh.volume).toFixed(4), area: +(check.area / mesh.area).toFixed(4), error: check.error, why: (check.why || []).slice(0, 6).map(w => w.concat(seg.prims[w[0]].S.type)), kinds: (() => { const k = {}; for (const r of check.bad) { const key = (seg.prims[r].facet ? 'faceta' : seg.prims[r].S.type) + ':' + (check.reason.get(r) || '?'); k[key] = (k[key] || 0) + 1; } return k; })() });
+    if (trace) trace({ round: rounds, ms: Math.round(performance.now() - t0), valid: check.valid, readable: check.readable, faces: check.faces, mine: out.report.faces, unmatched: check.unmatched, free: check.free, bad: [...check.bad].slice(0, 12), nbad: check.bad.size, vol: +(check.volume / mesh.volume).toFixed(4), area: +(check.area / mesh.area).toFixed(4), error: check.error, why: (check.why || []).slice(0, 6).map(w => w.concat(seg.prims[w[0]].S.type)), mm: (check.mismatch || []).slice(0, 8).map(([r, d]) => [r, seg.prims[r].S.type, +d.toFixed(1)]), kinds: (() => { const k = {}; for (const r of check.bad) { const key = (seg.prims[r].facet ? 'faceta' : seg.prims[r].S.type) + ':' + (check.reason.get(r) || '?'); k[key] = (k[key] || 0) + 1; } return k; })() });
     if (solid && (!good || check.bad.size <= good.check.bad.size)) good = { ...out, check, rounds };
     // Las facetas ya no se pueden degradar más: si solo quedan facetas señaladas en un sólido válido, se acepta.
     const pending = [...check.bad].filter(r => !seg.prims[r].facet);
@@ -188,7 +188,18 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     const toDemote = new Set(); let progress = false, neighbours = null;
     const triCount = new Map(); for (let t = 0; t < mesh.nt; t++) triCount.set(seg.reg[t], (triCount.get(seg.reg[t]) || 0) + 1);
     const regionTris = r => triCount.get(r) || 0;
+    // Dos caras vecinas con el área disparatada a la vez: suele fallar solo una (p. ej. una franja
+    // que se estrecha hasta anchura cero junto a un redondeo). Se actúa antes sobre la menor.
+    const wait = new Set();
+    if (!globalThis.process?.env?.NOAREAWAIT) {
+      const areaBad = new Set(bad.filter(r => check.reason.get(r) === 'area' && !seg.prims[r].facet));
+      if (areaBad.size > 1) for (let h = 0; h < mesh.nt * 3; h++) {
+        const a = seg.reg[(h / 3) | 0], b = seg.reg[(mesh.adj[h] / 3) | 0];
+        if (a !== b && areaBad.has(a) && areaBad.has(b) && regionTris(b) < regionTris(a)) wait.add(a);
+      }
+    }
     for (const r of bad) {
+      if (wait.has(r)) { progress = true; continue; }
       const gross = check.gross && check.gross.has(r) && !seg.prims[r].facet && seg.prims[r].S.type !== 'plane';
       // Redondeos pequeños (toros, esferas) defectuosos: facetas directamente. Las superficies
       // grandes solo pasan a facetas tras fallar también con contorno poligonal.

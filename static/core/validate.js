@@ -1,5 +1,16 @@
 // Validación del STEP con Open CASCADE (WebAssembly): solidez, volumen y caras defectuosas.
 
+const PLAIN = !!globalThis.process?.env?.PLAINGPROP;
+/** Volumen o área con integración adaptativa (más lenta, pero fiable con contornos complejos). */
+function precise(oc, shape, volume) {
+  const g = new oc.GProp_GProps();
+  try {
+    if (volume) oc.BRepGProp.VolumePropertiesGK(shape, g, 1e-4, true, true, false, false, false);
+    else oc.BRepGProp.SurfaceProperties(shape, g, 1e-4, false);
+    return g.Mass();
+  } finally { g.delete(); }
+}
+
 const key = p => `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)},${Math.round(p[2] * 1e5)}`;
 
 /**
@@ -7,7 +18,7 @@ const key = p => `${Math.round(p[0] * 1e5)},${Math.round(p[1] * 1e5)},${Math.rou
  * Devuelve { valid, volume, area, faces, bad } donde `bad` es el conjunto de
  * regiones cuya cara no es válida, falta o no tiene el área esperada.
  */
-export function validate(oc, stepText, brep, regionArea) {
+export function validate(oc, stepText, brep, regionArea, ref = null) {
   const E = oc.TopAbs_ShapeEnum, done = oc.IFSelect_ReturnStatus.IFSelect_RetDone;
   oc.FS.writeFile('/check.step', stepText);
   const reader = new oc.STEPControl_Reader(), progress = new oc.Message_ProgressRange();
@@ -23,6 +34,10 @@ export function validate(oc, stepText, brep, regionArea) {
     oc.BRepGProp.VolumeProperties(shape, props, true, false, false); result.volume = props.Mass();
     oc.BRepGProp.SurfaceProperties(shape, props, false, false); result.area = props.Mass();
     props.delete();
+    // La integración rápida de Open CASCADE se equivoca con caras de contorno complejo (bordes
+    // B-spline largos): si no cuadra con la malla, se repite con integración adaptativa.
+    if (ref && !PLAIN && Math.abs(result.volume - ref.volume) > 0.02 * Math.abs(ref.volume)) result.volume = precise(oc, shape, true);
+    if (ref && !PLAIN && Math.abs(result.area - ref.area) > 0.02 * ref.area) result.area = precise(oc, shape, false);
 
     // Vértices del B-rep -> caras que los usan.
     const vertexFaces = new Map();
@@ -44,12 +59,13 @@ export function validate(oc, stepText, brep, regionArea) {
       list.push({ edge, count: 1, faces: new Set([faceIndex]), orients: [o] });
     };
     const faceRegion = [];
+    let slack0 = 0.02; for (const a of regionArea) slack0 += 5e-4 * a;
     const ex = new oc.TopExp_Explorer(shape, E.TopAbs_FACE, E.TopAbs_SHAPE);
     let index = 0; const unmatched = [];
     for (; ex.More(); ex.Next(), index++) {
       const curFace = ex.Current(), face = oc.TopoDS.Face(curFace); curFace.delete();
       const g = new oc.GProp_GProps(); oc.BRepGProp.SurfaceProperties(face, g, false, false);
-      const area = g.Mass(); g.delete();
+      let area = g.Mass(); g.delete();
       const fc = new oc.BRepCheck_Analyzer(face, true, false, false), ok = fc.IsValid(); fc.delete();
       const ee = new oc.TopExp_Explorer(face, E.TopAbs_EDGE, E.TopAbs_SHAPE);
       const rev = face.Orientation().value === 1;
@@ -62,7 +78,7 @@ export function validate(oc, stepText, brep, regionArea) {
         const set = vertexFaces.get(key([p.X(), p.Y(), p.Z()])); p.delete();
         if (set) for (const i of set) votes.set(i, (votes.get(i) || 0) + 1);
       }
-      vx.delete(); face.delete();
+      vx.delete();
       let best = -1, score = 0, tie = false;
       for (const [i, c] of votes) { if (c > score) { best = i; score = c; tie = false; } else if (c === score) tie = true; }
       if (tie) {
@@ -70,6 +86,8 @@ export function validate(oc, stepText, brep, regionArea) {
         let diff = Infinity;
         for (const [i, c] of votes) if (c === score) { const d = Math.abs(regionArea[brep.faces[i].region] - area) + (seen[i] ? 1e30 : 0); if (d < diff) { diff = d; best = i; } }
       }
+      if (best >= 0 && !PLAIN) { const want = regionArea[brep.faces[best].region]; if (Math.abs(area - want) > 0.03 * want + slack0) area = precise(oc, face, false); }
+      face.delete();
       if (best < 0) { unmatched.push({ ok, area }); continue; }
       faceRegion[index] = brep.faces[best].region;
       seen[best] = 1; got[best] += area;
