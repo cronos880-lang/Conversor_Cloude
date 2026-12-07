@@ -189,13 +189,14 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     const triCount = new Map(); for (let t = 0; t < mesh.nt; t++) triCount.set(seg.reg[t], (triCount.get(seg.reg[t]) || 0) + 1);
     const regionTris = r => triCount.get(r) || 0;
     // Dos caras vecinas con el área disparatada a la vez: suele fallar solo una (p. ej. una franja
-    // que se estrecha hasta anchura cero junto a un redondeo). Se actúa antes sobre la menor.
+    // que se estrecha hasta anchura cero junto a un redondeo). Si una es mucho mayor, se
+    // actúa antes sobre la menor.
     const wait = new Set();
     if (!globalThis.process?.env?.NOAREAWAIT) {
       const areaBad = new Set(bad.filter(r => check.reason.get(r) === 'area' && !seg.prims[r].facet));
       if (areaBad.size > 1) for (let h = 0; h < mesh.nt * 3; h++) {
         const a = seg.reg[(h / 3) | 0], b = seg.reg[(mesh.adj[h] / 3) | 0];
-        if (a !== b && areaBad.has(a) && areaBad.has(b) && regionTris(b) < regionTris(a)) wait.add(a);
+        if (a !== b && areaBad.has(a) && areaBad.has(b) && regionTris(a) >= 500 && regionTris(a) >= 3 * regionTris(b)) wait.add(a);
       }
     }
     for (const r of bad) {

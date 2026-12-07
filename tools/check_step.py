@@ -23,8 +23,9 @@ def count(kind):
     while e.More(): n += 1; e.Next()
     return n
 out['solids'] = count(TopAbs_SOLID); out['faces'] = count(TopAbs_FACE)
-props = GProp_GProps(); BRepGProp.VolumeProperties_s(shape, props); out['volume'] = round(props.Mass(), 3)
-props = GProp_GProps(); BRepGProp.SurfaceProperties_s(shape, props); out['area'] = round(props.Mass(), 3)
+# Integración adaptativa: la rápida se equivoca con caras de contorno complejo.
+props = GProp_GProps(); BRepGProp.VolumeProperties_s(shape, props, 1e-5, True); out['volume'] = round(props.Mass(), 3)
+props = GProp_GProps(); BRepGProp.SurfaceProperties_s(shape, props, 1e-5); out['area'] = round(props.Mass(), 3)
 names = {0: 'plane', 1: 'cylinder', 2: 'cone', 3: 'sphere', 4: 'torus'}
 types = {}; e = TopExp_Explorer(shape, TopAbs_FACE); bad = 0
 while e.More():
