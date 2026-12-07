@@ -3,6 +3,7 @@
 // por mínimos cuadrados con suavizado una superficie B-spline cúbica dentro de la tolerancia.
 
 const DEG = 3;
+const EXTEND = Number(globalThis.process?.env?.BSEXTEND ?? 0.06);
 const CORR = Number(globalThis.process?.env?.BSCORR ?? 4);
 const PIN = !!globalThis.process?.env?.BSPIN;
 
@@ -307,11 +308,22 @@ function fitOnce(mesh, tris, tol, options = {}) {
       }
     }
     if (!S) break;
-    if (!best || err < best.err) best = { S, err, uv: uv.slice() };
+    if (!best || err < best.err) best = { S, err, uv: uv.slice(), su, sv };
     if (err <= tol) break;
     total *= 2;
   }
   if (!best || best.err > (options.accept ?? 2 * tol)) return best ? { fail: best.err } : null;
+  // Superficie algo mayor que la zona: con los parámetros en [m, 1-m] el contorno de la cara
+  // queda dentro del dominio (en el borde, las aristas vecinas se proyectarían pegadas a él y
+  // el contorno se cruzaría). El suavizado prolonga la superficie en el margen.
+  if (EXTEND > 0) for (const m of [EXTEND, EXTEND / 2, EXTEND / 4]) {
+    const uvE = best.uv.map(x => m + (1 - 2 * m) * x);
+    const S2 = lsq(pts, uvE, best.su, best.sv, options.lambda ?? 1e-4, wt);
+    if (!S2) continue;
+    makeGrid(S2); let e2 = 0;
+    for (let k = 0; k < nP; k++) e2 = Math.max(e2, closestFrom(S2, pts[k], uvE[k * 2], uvE[k * 2 + 1]).dd);
+    if (e2 <= Math.max(1.25 * best.err, tol)) { best = { ...best, S: S2, err: Math.max(best.err, e2), uv: uvE }; break; }
+  }
   // La superficie no debe ser mucho mayor que la zona (ondulaciones o pliegues fuera de los datos).
   // Sin pliegues: todos los triángulos de la zona conservan la orientación en el parámetro, y el
   // área de la superficie sobre ellos se parece a la de la malla.
