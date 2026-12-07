@@ -58,7 +58,7 @@ export function toBspline(mesh, seg, regions) {
       if (holes.length) fit = fitBspline(mesh, zone.concat(holes), tol, { corners });
     }
     if (!fit) return null;
-    return { S: fit.S, sign: fit.sign, res: fit.res, bspline: true, from: group.map(r => prims[r].S.type) };
+    return { S: fit.S, alt: fit.alt, sign: fit.sign, res: fit.res, bspline: true, from: group.map(r => prims[r].S.type) };
   };
   const commit = (parts, group) => {
     for (const { zone, prim } of parts) { const id = prims.length; prims.push(prim); for (const t of zone) reg[t] = id; }

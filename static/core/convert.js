@@ -206,7 +206,11 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
       // grandes solo pasan a facetas tras fallar también con contorno poligonal.
       const small = !seg.prims[r].facet && regionArea[r] < 0.01 * mesh.area && (seg.prims[r].S.type === 'torus' || seg.prims[r].S.type === 'sphere');
       const revol = ['torus', 'cylinder', 'cone'].includes(seg.prims[r].S.type) && !seg.prims[r].facet;
-      if (revol && check.reason.get(r) === 'cara' && !seg.prims[r].seamTried) {
+      if (seg.prims[r].alt && !seg.prims[r].facet && ['cara', 'area'].includes(check.reason.get(r))) {
+        // Superficie libre prolongada que falla: probar la superficie sin prolongar.
+        seg.prims[r] = { ...seg.prims[r], S: seg.prims[r].alt, alt: null }; progress = true;
+      }
+      else if (revol && check.reason.get(r) === 'cara' && !seg.prims[r].seamTried) {
         // 0.º Costura de la superficie al lado opuesto de la cara (contorno que se cruzaba).
         seg.prims[r] = { ...seg.prims[r], seamAway: true, seamTried: true }; progress = true;
       }

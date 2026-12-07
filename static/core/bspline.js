@@ -322,12 +322,14 @@ function fitOnce(mesh, tris, tol, options = {}) {
     if (!S2) continue;
     makeGrid(S2); let e2 = 0;
     for (let k = 0; k < nP; k++) e2 = Math.max(e2, closestFrom(S2, pts[k], uvE[k * 2], uvE[k * 2 + 1]).dd);
-    if (e2 <= Math.max(1.25 * best.err, tol)) { best = { ...best, S: S2, err: Math.max(best.err, e2), uv: uvE }; break; }
+    if (e2 <= Math.max(1.25 * best.err, tol)) { best = { ...best, S: S2, err: Math.max(best.err, e2), uv: uvE, plain: best }; break; }
   }
   // La superficie no debe ser mucho mayor que la zona (ondulaciones o pliegues fuera de los datos).
   // Sin pliegues: todos los triángulos de la zona conservan la orientación en el parámetro, y el
   // área de la superficie sobre ellos se parece a la de la malla.
-  const area = coveredArea(best.S, best.uv, par, tris, mesh);
+  let area = coveredArea(best.S, best.uv, par, tris, mesh);
+  // Prolongación con pliegues: se vuelve a la superficie sin prolongar.
+  if (best.plain && (area.flip > 0.01 || !(area.a < 1.25 * zoneArea && area.a > 0.8 * zoneArea))) { best = best.plain; area = coveredArea(best.S, best.uv, par, tris, mesh); }
   if (area.flip > 0.01 || !(area.a < 1.25 * zoneArea && area.a > 0.8 * zoneArea)) return { fail: best.err, area: area.a, zoneArea, flip: area.flip };
   // Orientación: normal natural Su×Sv frente a las normales exteriores de la malla.
   let s = 0;
@@ -336,7 +338,7 @@ function fitOnce(mesh, tris, tol, options = {}) {
     const q = closest(best.S, [(V[a] + V[b] + V[c]) / 3, (V[a + 1] + V[b + 1] + V[c + 1]) / 3, (V[a + 2] + V[b + 2] + V[c + 2]) / 3]);
     s += A[t] * (q.n[0] * N[t * 3] + q.n[1] * N[t * 3 + 1] + q.n[2] * N[t * 3 + 2]);
   }
-  return { S: best.S, sign: s >= 0 ? 1 : -1, res: best.err, par };
+  return { S: best.S, alt: best.plain ? best.plain.S : null, sign: s >= 0 ? 1 : -1, res: best.err, par };
 }
 
 /** Área de la superficie sobre los triángulos de la zona, en su parámetro (cuadratura central). */
