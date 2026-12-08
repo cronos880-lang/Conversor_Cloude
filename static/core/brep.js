@@ -181,6 +181,9 @@ export function buildBrep(mesh, seg, comp, options = {}) {
     // (Junto a facetas no: sus bordes deben pasar por todos los vértices de la malla.)
     const facetSide = prims[A].facet || prims[B].facet;
     pts = thin(pts, facetSide ? options.polyGap ?? 1e-9 : Math.max(options.polyGap ?? 1e-9, Number(globalThis.process?.env?.POLYMIN ?? 6) * tol));
+    // Refinado local: tramos cuyo punto medio se separa de las superficies (malla gruesa en
+    // redondeos pequeños) se parten con puntos de la intersección exacta.
+    if (!facetSide && !([SA.type, SB.type].includes('bspline') && [SA.type, SB.type].includes('plane')) && !globalThis.process?.env?.NODENSE) { const n0 = pts.length; pts = densify(pts, SA, SB, tol); if (globalThis.process?.env?.DEBUGDENSE && pts.length > n0) console.log('dense', A + ':' + SA.type, B + ':' + SB.type, n0, '->', pts.length); }
     const ids = []; let prev = v0;
     for (let i = 1; i < pts.length; i++) {
       let cur = v1;
@@ -307,4 +310,23 @@ function noBacktrack(pts) {
     list = kept;
   }
   return list;
+}
+
+const DENSE = Number(globalThis.process?.env?.DENSE ?? 0.05);
+/** Parte los tramos rectos que se separan más de DENSE mm de las superficies A y B. */
+function densify(pts, A, B, tol) {
+  const gap = p => Math.max(Math.abs(dist(A, p)), Math.abs(dist(B, p)));
+  const out = [pts[0]];
+  const rec = (a, b, depth) => {
+    const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], g = gap(m), len = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (depth < 4 && g > DENSE && len > 8 * tol) {
+      const q = snapPoint(m, [A, B], Math.max(2 * g, 0.2));
+      if (q !== m && gap(q) < Math.min(tol, g / 4)) { rec(a, q, depth + 1); rec(q, b, depth + 1); return; }
+    }
+    out.push(b);
+  };
+  for (let i = 1; i < pts.length; i++) rec(out[out.length - 1], pts[i], 0);
+  // Solo si de verdad acerca el contorno a las superficies.
+  const worst = list => { let w = 0; for (let i = 1; i < list.length; i++) { const a = list[i - 1], b = list[i]; w = Math.max(w, gap([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2])); } return w; };
+  return out.length > pts.length && worst(out) < worst(pts) ? out : pts;
 }
