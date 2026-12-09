@@ -3,6 +3,7 @@ import { dist, normalAt, refine, fitSphere, fitCylinder, fitCone, fitConeFromNor
 
 const RAD = Math.PI / 180;
 const TYPES = ['cylinder', 'cone', 'sphere', 'torus'];
+const XL = Number(globalThis.process?.env?.XL ?? 96), XLEDGE = Number(globalThis.process?.env?.XLEDGE ?? 10);
 
 /** Tolerancia de pertenencia a una superficie (mm): absorbe el ruido habitual de los STL. */
 export function defaultTolerance(mesh) {
@@ -336,7 +337,10 @@ export function segment(mesh, options = {}) {
     for (let seed = 0; seed < nt; seed++) {
       if (reg[seed] >= 0 || tried[seed] === (blocked ? 1 : 2) || (blocked && blocked[seed]) || !(A[seed] > 0)) continue;
       tried[seed] = blocked ? 1 : 2;
-      const small = clusterAt(seed, 6, blocked), large = clusterAt(seed, 16, blocked);
+      const small = clusterAt(seed, 6, blocked); let large = clusterAt(seed, 16, blocked), xlUsed = false;
+      // Malla muy fina respecto a la tolerancia: 16 triángulos parecen planos aunque la zona
+      // sea curva; se mira un grupo mayor.
+      if (large.length === 16 && !globalThis.process?.env?.NOXL && large.reduce((m, t) => m + longest[t], 0) < 16 * XLEDGE * tol && !curved(large)) { const xl = clusterAt(seed, XL, blocked); if (curved(xl)) { large = xl; xlUsed = true; } }
       if (options.debug && options.debug(centroid(seed))) console.log('seed', seed, blocked ? 'pass1' : 'pass2', 'small', small.length, 'large', large.length, 'curved', curved(large)); else if (options.debug) continue;
       if (small.length < 3 || !curved(large)) continue;
       let best = null;
@@ -346,6 +350,8 @@ export function segment(mesh, options = {}) {
         if (!h && large.length >= 6) h = hypothesis(type, large);
         if (h && (!best || h.area > best.area * 1.25)) best = h;
       }
+      // Grupo ampliado sin superficie: sus vecinos darían casi el mismo grupo; no se repite.
+      if (!best && xlUsed && !globalThis.process?.env?.XLRETRY) for (const t of large) if (!(blocked && blocked[t])) tried[t] = blocked ? 1 : 2;
       if (!best) continue;
       // Con la región ya crecida, el ajuste está mejor condicionado: probar a ampliarla con
       // otro tipo (p. ej. tiras de cilindro que en realidad son un toro grande).

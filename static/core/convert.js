@@ -12,10 +12,11 @@ import { recoverFacets, fitSimple } from './recover.js';
 
 // Dividir caras que fallan: desactivado (en el chasis un trozo de toro se interpretaba al revés).
 const SPLIT_FACES = !!globalThis.process?.env?.SPLIT_FACES;
+const LOOSEAREA = !!globalThis.process?.env?.LOOSEAREA, LOOSETRI = Number(globalThis.process?.env?.LOOSETRI ?? 3);
 const EDGE_LIMIT = Number(globalThis.process?.env?.EDGE_LIMIT) || 0.1; // mm (EDGE_LIMIT: solo pruebas)
 
 /** Regiones curvas con alguna arista cuya desviación supera `limit`. */
-function looseRegions(brep, prims, limit, regionArea = null) {
+function looseRegions(brep, prims, limit, regionArea = null, regionTriN = null) {
   const out = new Set();
   if (!regionArea || globalThis.process?.env?.LOOSEBOTH) {
     for (const f of brep.faces) {
@@ -34,6 +35,8 @@ function looseRegions(brep, prims, limit, regionArea = null) {
     const cand = regs.filter(r => prims[r].S.type !== 'plane' && !prims[r].facet);
     if (!cand.length) continue;
     cand.sort((a, b) => regionArea[a] - regionArea[b]);
+    // Salvo que la menor tenga muchos más triángulos: cada uno pasaría a ser una cara plana.
+    if (cand.length > 1 && regionTriN && !LOOSEAREA && regionTriN[cand[0]] > LOOSETRI * regionTriN[cand[1]]) cand.reverse();
     out.add(cand[0]);
   }
   return out;
@@ -169,7 +172,9 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     const check = await check_(out.step, out.brep, regionArea);
     // Holguras: una cara curva cuyos bordes se separan de la superficie más de lo que
     // admiten otros programas CAD (Onshape/Parasolid) se trata como defectuosa.
-    for (const r of looseRegions(out.brep, seg.prims, EDGE_LIMIT, regionArea)) { check.bad.add(r); if (!check.reason.has(r)) check.reason.set(r, 'holgura'); }
+    const regionTriN = new Float64Array(seg.prims.length);
+    for (let t = 0; t < mesh.nt; t++) regionTriN[seg.reg[t]]++;
+    for (const r of looseRegions(out.brep, seg.prims, EDGE_LIMIT, regionArea, regionTriN)) { check.bad.add(r); if (!check.reason.has(r)) check.reason.set(r, 'holgura'); }
     const volumeOk = Math.abs(check.volume - mesh.volume) <= 0.02 * Math.abs(mesh.volume);
     // Volumen descuadrado sin caras señaladas: las de mayor diferencia de área (no facetas).
     if (!volumeOk && check.valid && !check.bad.size && check.mismatch && !globalThis.process?.env?.NOMISMATCH) {
