@@ -269,6 +269,16 @@ export function buildBrep(mesh, seg, comp, options = {}) {
 
   // Superficies cerradas sin contorno (esfera o toro completos): dividir en dos mitades.
   const extra = [];
+  // Caras de toro que dan la vuelta completa (anillos): otros CAD (Parasolid/Onshape) pueden
+  // quedarse con la parte complementaria del toro. Se parten en dos mitades por dos meridianos.
+  if (!globalThis.process?.env?.NORINGSPLIT) for (const f of faces.slice()) {
+    if (f.S.type !== 'torus' || f.loops.length !== 2 || f.shell < 0 || prims[f.region].facet) continue;
+    const halves = splitRing(f, vertices, edges, faces, mesh, seg);
+    if (!halves) continue;
+    f.loops = [halves[0]];
+    const g = { S: f.S, sign: f.sign, loops: [halves[1]], shell: f.shell, region: f.region };
+    shells[f.shell].faces.push(faces.length + extra.length); extra.push(g);
+  }
   for (const f of faces) {
     if (f.loops.length || f.shell < 0) continue;
     const S = f.S, up = f.sign > 0;
@@ -329,4 +339,112 @@ function densify(pts, A, B, tol) {
   // Solo si de verdad acerca el contorno a las superficies.
   const worst = list => { let w = 0; for (let i = 1; i < list.length; i++) { const a = list[i - 1], b = list[i]; w = Math.max(w, gap([(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2])); } return w; };
   return out.length > pts.length && worst(out) < worst(pts) ? out : pts;
+}
+
+/** Parte un anillo de toro (dos contornos que rodean el eje) en dos mitades; null si no se puede. */
+function splitRing(f, vertices, edges, faces, mesh, seg) {
+  const S = f.S, a = S.a, ex = perp(a), ey = cross(a, ex);
+  const sub = (p, q) => [p[0] - q[0], p[1] - q[1], p[2] - q[2]];
+  const angle = p => { const d = sub(p, S.c); return Math.atan2(dot3(d, ey), dot3(d, ex)); };
+  const wrap = x => { while (x > Math.PI) x -= 2 * Math.PI; while (x < -Math.PI) x += 2 * Math.PI; return x; };
+  const startV = ref => ref.forward ? edges[ref.edge].v0 : edges[ref.edge].v1;
+  const endV = ref => ref.forward ? edges[ref.edge].v1 : edges[ref.edge].v0;
+  // Ángulo recorrido por un contorno alrededor del eje (muestras de cada arista).
+  const sweep = loop => {
+    let total = 0;
+    for (const ref of loop) {
+      const e = edges[ref.edge], pts = [];
+      if (e.curve.type === 'circle') {
+        const c = e.curve, y = cross(c.a, c.x), t = p => { const d = sub(p, c.c); return Math.atan2(dot3(d, y), dot3(d, c.x)); };
+        let t0 = t(vertices[e.v0]), t1 = t(vertices[e.v1]); if (e.v0 === e.v1) t1 = t0 + 2 * Math.PI; while (t1 <= t0) t1 += 2 * Math.PI;
+        for (let k = 0; k <= 16; k++) { const u = t0 + (t1 - t0) * k / 16; pts.push(add(c.c, add(mul(c.x, c.r * Math.cos(u)), mul(y, c.r * Math.sin(u))))); }
+      } else if (e.curve.type === 'bspline') pts.push(vertices[e.v0], ...e.curve.ctrl.slice(1, -1), vertices[e.v1]);
+      else pts.push(vertices[e.v0], vertices[e.v1]);
+      if (!ref.forward) pts.reverse();
+      for (let k = 1; k < pts.length; k++) total += wrap(angle(pts[k]) - angle(pts[k - 1]));
+    }
+    return total;
+  };
+  const s0 = sweep(f.loops[0]), s1 = sweep(f.loops[1]);
+  if (globalThis.process?.env?.DEBUGRING) console.log('ring', f.region, S.R.toFixed(2), S.r.toFixed(2), s0, s1, f.loops.map(l => l.map(r => edges[r.edge].curve.type).join('')).map(x => x.slice(0, 40)));
+  if (s0 === null || s1 === null || Math.abs(Math.abs(s0) - 2 * Math.PI) > 0.1 || Math.abs(Math.abs(s1) - 2 * Math.PI) > 0.1 || s0 * s1 > 0) return null;
+  // Punto de la arista (recta o circunferencia coaxial) en el semiplano de ángulo u; null si no lo corta.
+  const cutPoint = (e, u) => {
+    const w = add(mul(ex, Math.cos(u)), mul(ey, Math.sin(u))), n = cross(a, w), P0 = vertices[e.v0], P1 = vertices[e.v1];
+    if (e.curve.type === 'line') {
+      const d0 = dot3(sub(P0, S.c), n), d1 = dot3(sub(P1, S.c), n);
+      if (d0 * d1 > 0 || d0 === d1) return null;
+      const t = d0 / (d0 - d1), p = add(P0, mul(sub(P1, P0), t));
+      return dot3(sub(p, S.c), w) > 0 && t > 1e-6 && t < 1 - 1e-6 ? p : null;
+    }
+    const c = e.curve; if (c.type !== 'circle') return null; if (Math.abs(Math.abs(dot3(c.a, a)) - 1) > 1e-6) return null;
+    const off = sub(c.c, S.c), along = dot3(off, a); if (Math.hypot(...sub(off, mul(a, along))) > 1e-6) return null;
+    const p = add(c.c, mul(w, c.r)), y = cross(c.a, c.x), t = q => { const d = sub(q, c.c); return Math.atan2(dot3(d, y), dot3(d, c.x)); };
+    let t0 = t(P0), t1 = t(P1), tm = t(p); if (e.v0 === e.v1) t1 = t0 + 2 * Math.PI; while (t1 <= t0) t1 += 2 * Math.PI; while (tm <= t0) tm += 2 * Math.PI;
+    return tm > t0 + 1e-6 && tm < t1 - 1e-6 ? p : null;
+  };
+  // Vértice del contorno en el ángulo u (existente o partiendo una arista en todas las caras).
+  const plan = [];
+  const vertexAt = (loop, u) => {
+    for (const ref of loop) { const v = startV(ref); if (Math.abs(wrap(angle(vertices[v]) - u)) < 1e-7) return { v }; }
+    for (const ref of loop) { const p = cutPoint(edges[ref.edge], u); if (p) return { edge: ref.edge, p }; }
+    return null;
+  };
+  // Ángulos de corte: los de los vértices del primer contorno, hasta que los cuatro cortes caigan
+  // en vértices, rectas o circunferencias coaxiales.
+  let u0, u1, cuts = null;
+  const seen = new Set();
+  for (const ref of f.loops[0]) {
+    const v = startV(ref); if (seen.has(v)) continue; seen.add(v); if (seen.size > 64) break;
+    u0 = angle(vertices[v]); u1 = wrap(u0 + Math.PI);
+    const c = [[vertexAt(f.loops[0], u0), vertexAt(f.loops[0], u1)], [vertexAt(f.loops[1], u0), vertexAt(f.loops[1], u1)]];
+    if (!c.flat().some(x => !x)) { cuts = c; break; }
+  }
+  if (globalThis.process?.env?.DEBUGRING) console.log('ring cuts', f.region, !!cuts);
+  if (!cuts) return null;
+  // Comprobar los meridianos antes de tocar nada: cada arco debe pasar por la zona de la malla.
+  const regPts = []; for (let t = 0; t < mesh.nt; t++) if (seg.reg[t] === f.region) for (let k = 0; k < 3; k++) { const v = mesh.T[t * 3 + k]; regPts.push([mesh.V[v * 3], mesh.V[v * 3 + 1], mesh.V[v * 3 + 2]]); }
+  const posOf = c => c.v !== undefined ? vertices[c.v] : c.p;
+  const meridian = (u, p, q) => {
+    const w = add(mul(ex, Math.cos(u)), mul(ey, Math.sin(u))), cm = add(S.c, mul(w, S.R));
+    let ax = cross(w, a); const x0 = sub(p, cm), xl = Math.hypot(...x0); if (!(xl > 0)) return null;
+    const x = mul(x0, 1 / xl), arc = axis => { const y = cross(axis, x), d = sub(q, cm); let t = Math.atan2(dot3(d, y), dot3(d, x)); if (t <= 0) t += 2 * Math.PI; return t; };
+    if (arc(ax) > Math.PI) ax = mul(ax, -1);
+    // El arco corto debe ser el de la cara: la mayoría de los vértices de la malla caen en él
+    // (ángulo del tubo de cada vértice).
+    const phi = r => { const d = sub(r, S.c), z = dot3(d, a), rho = Math.hypot(...sub(d, mul(a, z))); return Math.atan2(z, rho - S.R); };
+    const fp = phi(p), span = wrap(phi(q) - fp);
+    let inside = 0, outside = 0;
+    for (const r of regPts) { const t = wrap(phi(r) - fp); if (span > 0 ? t > 0 && t < span : t < 0 && t > span) inside++; else if (Math.abs(t) > 0.05 && Math.abs(wrap(t - span)) > 0.05) outside++; }
+    if (globalThis.process?.env?.DEBUGRING) console.log("ring io", f.region, inside, outside, fp.toFixed(3), span.toFixed(3));
+    return inside > 3 * outside ? { type: 'circle', c: cm, a: ax, x, r: S.r } : null;
+  };
+  const mers = [meridian(u0, posOf(cuts[0][0]), posOf(cuts[1][0])), meridian(u1, posOf(cuts[0][1]), posOf(cuts[1][1]))];
+  if (globalThis.process?.env?.DEBUGRING) console.log('ring mer', f.region, mers.map(m => !!m));
+  if (mers.some(m => !m)) return null;
+  // Partir aristas (en todas las caras que las usan).
+  const splitEdge = (e, p) => {
+    const m = vertices.length; vertices.push(p); const j = edges.length; edges.push({ ...edges[e], v0: m }); edges[e].v1 = m;
+    for (const g of faces) g.loops = g.loops.map(loop => loop.flatMap(ref => ref.edge !== e ? [ref] : ref.forward ? [ref, { edge: j, forward: true }] : [{ edge: j, forward: false }, ref]));
+    return m;
+  };
+  const ids = cuts.map(pair => pair.map(c => c.v !== undefined ? c.v : null));
+  for (let i = 0; i < 2; i++) for (let k = 0; k < 2; k++) if (ids[i][k] === null) {
+    // La arista pudo partirse ya: buscar de nuevo en el contorno actual.
+    const c = vertexAt(f.loops[i], k ? u1 : u0); ids[i][k] = c.v !== undefined ? c.v : splitEdge(c.edge, c.p);
+  }
+  const M = mers.map((curve, k) => { edges.push({ v0: ids[0][k], v1: ids[1][k], curve, dev: 0, n: 0 }); return edges.length - 1; });
+  const piece = (loop, from, to) => {
+    const i0 = loop.findIndex(ref => startV(ref) === from); if (i0 < 0) return null;
+    const out = []; for (let k = 0; k < loop.length; k++) { const ref = loop[(i0 + k) % loop.length]; out.push(ref); if (endV(ref) === to) return out; }
+    return null;
+  };
+  const L0 = f.loops[0], L1 = f.loops[1];
+  const A0 = piece(L0, ids[0][0], ids[0][1]), B0 = piece(L0, ids[0][1], ids[0][0]);
+  const A1 = piece(L1, ids[1][1], ids[1][0]), B1 = piece(L1, ids[1][0], ids[1][1]);
+  if (!A0 || !B0 || !A1 || !B1) return null;
+  return [
+    [...A0, { edge: M[1], forward: true }, ...A1, { edge: M[0], forward: false }],
+    [...B0, { edge: M[0], forward: true }, ...B1, { edge: M[1], forward: false }],
+  ];
 }
