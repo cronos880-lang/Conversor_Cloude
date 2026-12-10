@@ -183,7 +183,7 @@ export function buildBrep(mesh, seg, comp, options = {}) {
     pts = thin(pts, facetSide ? options.polyGap ?? 1e-9 : Math.max(options.polyGap ?? 1e-9, Number(globalThis.process?.env?.POLYMIN ?? 6) * tol));
     // Refinado local: tramos cuyo punto medio se separa de las superficies (malla gruesa en
     // redondeos pequeños) se parten con puntos de la intersección exacta.
-    if (!facetSide && !([SA.type, SB.type].includes('bspline') && [SA.type, SB.type].includes('plane')) && !globalThis.process?.env?.NODENSE) { const n0 = pts.length; pts = densify(pts, SA, SB, tol); if (globalThis.process?.env?.DEBUGDENSE && pts.length > n0) console.log('dense', A + ':' + SA.type, B + ':' + SB.type, n0, '->', pts.length); }
+    if (!facetSide && (!([SA.type, SB.type].includes('bspline') && [SA.type, SB.type].includes('plane')) || options.dense?.has(A) || options.dense?.has(B)) && !globalThis.process?.env?.NODENSE) { const n0 = pts.length; pts = densify(pts, SA, SB, tol); if (globalThis.process?.env?.DEBUGDENSE && pts.length > n0) console.log('dense', A + ':' + SA.type, B + ':' + SB.type, n0, '->', pts.length); }
     const ids = []; let prev = v0;
     for (let i = 1; i < pts.length; i++) {
       let cur = v1;
@@ -377,7 +377,25 @@ function splitRing(f, vertices, edges, faces, mesh, seg) {
       const t = d0 / (d0 - d1), p = add(P0, mul(sub(P1, P0), t));
       return dot3(sub(p, S.c), w) > 0 && t > 1e-6 && t < 1 - 1e-6 ? p : null;
     }
-    const c = e.curve; if (c.type !== 'circle') return null; if (Math.abs(Math.abs(dot3(c.a, a)) - 1) > 1e-6) return null;
+    const c = e.curve;
+    if (c.type === 'bspline') {
+      // B-spline de tramos de Bézier cúbicos (la que generan los ajustes de aristas).
+      const nseg = (c.ctrl.length - 1) / 3;
+      if (c.degree !== 3 || !Number.isInteger(nseg) || c.mults.some((m, i) => m !== (i === 0 || i === c.mults.length - 1 ? 4 : 3))) return null;
+      const bez = (i, t) => { const [p0, p1, p2, p3] = c.ctrl.slice(i * 3, i * 3 + 4), r = 1 - t; return [0, 1, 2].map(k => r * r * r * p0[k] + 3 * r * r * t * p1[k] + 3 * r * t * t * p2[k] + t * t * t * p3[k]); };
+      const side = q => dot3(sub(q, S.c), n);
+      for (let i = 0; i < nseg; i++) for (let k = 0; k < 16; k++) {
+        let t0 = k / 16, t1 = (k + 1) / 16, d0 = side(bez(i, t0)), d1 = side(bez(i, t1));
+        if (d0 * d1 > 0 || d0 === d1) continue;
+        for (let it = 0; it < 50; it++) { const tm = (t0 + t1) / 2, dm = side(bez(i, tm)); if (dm * d0 > 0) { t0 = tm; d0 = dm; } else t1 = tm; }
+        const t = (t0 + t1) / 2, p = bez(i, t);
+        if (dot3(sub(p, S.c), w) <= 0) continue;
+        if ((i === 0 && t < 1e-6) || (i === nseg - 1 && t > 1 - 1e-6)) continue;
+        return Object.assign(p, { seg: i, t });
+      }
+      return null;
+    }
+    if (c.type !== 'circle') return null; if (Math.abs(Math.abs(dot3(c.a, a)) - 1) > 1e-6) return null;
     const off = sub(c.c, S.c), along = dot3(off, a); if (Math.hypot(...sub(off, mul(a, along))) > 1e-6) return null;
     const p = add(c.c, mul(w, c.r)), y = cross(c.a, c.x), t = q => { const d = sub(q, c.c); return Math.atan2(dot3(d, y), dot3(d, c.x)); };
     let t0 = t(P0), t1 = t(P1), tm = t(p); if (e.v0 === e.v1) t1 = t0 + 2 * Math.PI; while (t1 <= t0) t1 += 2 * Math.PI; while (tm <= t0) tm += 2 * Math.PI;
@@ -424,7 +442,8 @@ function splitRing(f, vertices, edges, faces, mesh, seg) {
   if (mers.some(m => !m)) return null;
   // Partir aristas (en todas las caras que las usan).
   const splitEdge = (e, p) => {
-    const m = vertices.length; vertices.push(p); const j = edges.length; edges.push({ ...edges[e], v0: m }); edges[e].v1 = m;
+    const m = vertices.length; vertices.push([p[0], p[1], p[2]]); const j = edges.length; edges.push({ ...edges[e], v0: m }); edges[e].v1 = m;
+    if (edges[e].curve.type === 'bspline') { const [c1, c2] = splitBezierChain(edges[e].curve, p.seg, p.t); edges[e].curve = c1; edges[j].curve = c2; }
     for (const g of faces) g.loops = g.loops.map(loop => loop.flatMap(ref => ref.edge !== e ? [ref] : ref.forward ? [ref, { edge: j, forward: true }] : [{ edge: j, forward: false }, ref]));
     return m;
   };
@@ -447,4 +466,14 @@ function splitRing(f, vertices, edges, faces, mesh, seg) {
     [...A0, { edge: M[1], forward: true }, ...A1, { edge: M[0], forward: false }],
     [...B0, { edge: M[0], forward: true }, ...B1, { edge: M[1], forward: false }],
   ];
+}
+
+/** Parte una B-spline de tramos de Bézier cúbicos en el tramo i, parámetro t (De Casteljau). */
+function splitBezierChain(C, i, t) {
+  const lerp = (a, b) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const [p0, p1, p2, p3] = C.ctrl.slice(i * 3, i * 3 + 4);
+  const a = lerp(p0, p1), b = lerp(p1, p2), c = lerp(p2, p3), d = lerp(a, b), e = lerp(b, c), m = lerp(d, e);
+  const first = C.ctrl.slice(0, i * 3).concat([p0, a, d, m]), second = [m, e, c, p3].concat(C.ctrl.slice(i * 3 + 4));
+  const make = ctrl => { const n = (ctrl.length - 1) / 3, knots = [], mults = []; for (let k = 0; k <= n; k++) { knots.push(k); mults.push(k === 0 || k === n ? 4 : 3); } return { type: 'bspline', degree: 3, ctrl, knots, mults }; };
+  return [make(first), make(second)];
 }

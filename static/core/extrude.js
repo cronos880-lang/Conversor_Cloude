@@ -3,6 +3,7 @@
 import { dot, cross, unit, perp, normalAt, dist, fitCircle2D } from './fit.js';
 
 const RAD = Math.PI / 180;
+const EVEN = Number(globalThis.process?.env?.EVEN ?? 0.2);
 
 /** Tangentes de una poligonal 2D (dirección de la circunferencia por tres puntos). */
 function tangents2(P) {
@@ -163,16 +164,21 @@ export function findExtrusions(mesh, seg) {
       const sp = spline2(profile);
       // La curva no puede separarse de las franjas (cuerdas del perfil): si no, el perfil
       // no es una curva suave sino un polígono con caras planas de verdad.
-      { let far = 0;
+      { let far = 0, over = false;
+        // En mallas gruesas la curva real queda por fuera de las cuerdas: se admite una flecha
+        // proporcional a la cuerda si el perfil tiene varios tramos y giros moderados, y solo en
+        // tramos cuyos vecinos miden parecido (arco teselado). Un tramo largo entre tramos cortos
+        // es un lado recto: ahí la curva no puede abombarse.
+        const coarse = profile.length >= 5 && maxTurn <= 45 * RAD;
+        const len = i => i < 0 || i + 1 >= profile.length ? null : Math.hypot(profile[i + 1][0] - profile[i][0], profile[i + 1][1] - profile[i][1]);
         for (let i = 0; i + 1 < profile.length; i++) {
           const mx = (profile[i][0] + profile[i + 1][0]) / 2, my = (profile[i][1] + profile[i + 1][1]) / 2, q = sp.samples, k = (i * 24 + 12) * 2;
-          far = Math.max(far, Math.hypot(q[k] - mx, q[k + 1] - my));
+          const f = Math.hypot(q[k] - mx, q[k + 1] - my), c = len(i), a = len(i - 1), b = len(i + 1);
+          const even = (a === null || a >= EVEN * c) && (b === null || b >= EVEN * c) && !(a === null && b === null);
+          const allow = coarse && (even || globalThis.process?.env?.OLDBULGE) ? Math.max(6 * tol, 0.12 * c) : coarse ? Math.max(10 * tol, 0.02 * c) : 6 * tol;
+          far = Math.max(far, f); if (f > allow) over = true;
         }
-        // En mallas gruesas la curva real queda por fuera de las cuerdas: se admite una flecha
-        // proporcional a la cuerda si el perfil tiene varios tramos y giros moderados.
-        let chord = 0; for (let i = 0; i + 1 < profile.length; i++) chord = Math.max(chord, Math.hypot(profile[i + 1][0] - profile[i][0], profile[i + 1][1] - profile[i][1]));
-        const allow = profile.length >= 5 && maxTurn <= 45 * RAD ? Math.max(6 * tol, 0.12 * chord) : 6 * tol;
-        if (far > allow) { if (globalThis.EXDEBUG) console.log('   no: abombado', far.toFixed(3), 'pts', profile.length, 'circ', onCircle); continue; } }
+        if (over) { if (globalThis.EXDEBUG) console.log('   no: abombado', far.toFixed(3), 'pts', profile.length, 'circ', onCircle); continue; } }
       let h0 = Infinity;
       for (const r of chain) for (const t of tris[r]) for (let j = 0; j < 3; j++) { const i = T[t * 3 + j]; h0 = Math.min(h0, V[i * 3] * d[0] + V[i * 3 + 1] * d[1] + V[i * 3 + 2] * d[2]); }
       const o = [d[0] * h0, d[1] * h0, d[2] * h0], P3 = c => [o[0] + e1[0] * c[0] + e2[0] * c[1], o[1] + e1[1] * c[0] + e2[1] * c[1], o[2] + e1[2] * c[0] + e2[2] * c[1]];

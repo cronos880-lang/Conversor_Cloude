@@ -31,6 +31,9 @@ function looseRegions(brep, prims, limit, regionArea = null, regionTriN = null) 
   for (const f of brep.faces) for (const loop of f.loops) for (const ref of loop) { const l = facesOf.get(ref.edge); if (l) l.push(f.region); else facesOf.set(ref.edge, [f.region]); }
   for (const [e, regs] of facesOf) {
     if (!(brep.edges[e].dev > limit)) continue;
+    // Holgura que viene de un plano aplanado (vértices movidos a propósito): degradar la cara
+    // curva vecina no la quita (seguiría frente a las facetas), así que no cuenta.
+    if (!globalThis.process?.env?.NOFLATSKIP && regs.some(r => prims[r].S.type === 'plane' && prims[r].flattened && brep.edges[e].dev <= prims[r].flattened + 0.02)) continue;
     if (globalThis.process?.env?.DEBUGLOOSE) { const E = brep.edges[e]; console.log('holgura', E.dev.toFixed(3), E.poly ? 'poli' : E.curve.type, regs.map(r => r + ':' + prims[r].S.type).join(' '), brep.vertices[E.v0].map(x => x.toFixed(2)).join(','), brep.vertices[E.v1].map(x => x.toFixed(2)).join(',')); }
     const cand = regs.filter(r => prims[r].S.type !== 'plane' && !prims[r].facet);
     if (!cand.length) continue;
@@ -104,7 +107,7 @@ function prepare(positions, scale, onStatus, tolFactor = 1) {
 function build(state, name, polyFaces) {
   const { mesh, comp, seg } = state;
   const moved = globalThis.process?.env?.NOJOIN ? null : exactFacetJoins(mesh, seg);
-  const brep = buildBrep(mesh, seg, comp, { polyFaces, polyGap: state.polyGap, move: state.move, moved });
+  const brep = buildBrep(mesh, seg, comp, { polyFaces, polyGap: state.polyGap, move: state.move, moved, dense: state.dense });
   let dev = 0; for (const e of brep.edges) if (!e.poly) dev = Math.max(dev, e.dev);
   const step = writeStep(brep, name, Math.max(1e-6, Math.min(dev, 1e-2)));
   const types = {}; for (const f of brep.faces) if (f.loops.length) types[f.S.type] = (types[f.S.type] || 0) + 1;
@@ -154,7 +157,7 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
     return r;
   };
   let mesh_ = { nt: 0 };
-  const state = prepare(positions, scale, onStatus, tolFactor); state.polyGap = polyGap; state.move = move;
+  const state = prepare(positions, scale, onStatus, tolFactor); state.polyGap = polyGap; state.move = move; state.dense = new Set(); state.denseTried = new Set();
   const { mesh, seg } = state; mesh_ = mesh;
   // Solo para diagnóstico: pasar a facetas desde el principio las regiones indicadas.
   if (facetRegions) { const sel = new Set(); seg.prims.forEach((p, i) => { if (facetRegions(p, i)) sel.add(i); }); if (sel.size) demote(mesh, seg, sel); }
@@ -214,6 +217,14 @@ async function attempt(positions, engine, { scale = 1, name = 'pieza', onStatus 
       if (seg.prims[r].alt && !seg.prims[r].facet && ['cara', 'area'].includes(check.reason.get(r))) {
         // Superficie libre prolongada que falla: probar la superficie sin prolongar.
         seg.prims[r] = { ...seg.prims[r], S: seg.prims[r].alt, alt: null }; progress = true;
+      }
+      else if (seg.prims[r].S.type === 'bspline' && !seg.prims[r].facet && check.reason.get(r) === 'holgura' && !state.denseTried.has(r) && !globalThis.process?.env?.NODENSERETRY) {
+        // Superficie libre con holgura junto a un plano: antes de degradarla, refinar sus aristas.
+        state.dense.add(r); state.denseTried.add(r); progress = true;
+      }
+      else if (state.dense.has(r) && check.reason.get(r) !== 'holgura') {
+        // El refinado la estropeó: se deshace.
+        state.dense.delete(r); progress = true;
       }
       else if (revol && check.reason.get(r) === 'cara' && !seg.prims[r].seamTried) {
         // 0.º Costura de la superficie al lado opuesto de la cara (contorno que se cruzaba).
