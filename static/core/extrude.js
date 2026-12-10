@@ -13,6 +13,9 @@ function tangents2(P) {
     if (i > 0 && i < n - 1) {
       const ax = P[i][0] - prev[0], ay = P[i][1] - prev[1], bx = next[0] - P[i][0], by = next[1] - P[i][1];
       const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      // Junto a un tramo mucho más largo que su vecino (lado recto), la tangente es la de ese
+      // tramo: así la curva no se abomba a lo largo del lado recto.
+      if (!globalThis.process?.env?.NOSTRAIGHT && Math.min(la, lb) < EVEN * Math.max(la, lb)) { out.push(la > lb ? [ax / la, ay / la] : [bx / lb, by / lb]); continue; }
       const tx = ax * lb / la + bx * la / lb, ty = ay * lb / la + by * la / lb, l = Math.hypot(tx, ty);
       out.push([tx / l, ty / l]);
     } else out.push(null);
@@ -172,11 +175,26 @@ export function findExtrusions(mesh, seg) {
         const coarse = profile.length >= 5 && maxTurn <= 45 * RAD;
         const len = i => i < 0 || i + 1 >= profile.length ? null : Math.hypot(profile[i + 1][0] - profile[i][0], profile[i + 1][1] - profile[i][1]);
         for (let i = 0; i + 1 < profile.length; i++) {
-          const mx = (profile[i][0] + profile[i + 1][0]) / 2, my = (profile[i][1] + profile[i + 1][1]) / 2, q = sp.samples, k = (i * 24 + 12) * 2;
-          const f = Math.hypot(q[k] - mx, q[k + 1] - my), c = len(i), a = len(i - 1), b = len(i + 1);
+          // Separación de la curva respecto a la cuerda en todas las muestras del tramo (no solo en
+          // el centro: una curva en S cruza la cuerda por el medio y se aleja a los lados).
+          const c = len(i), a = len(i - 1), b = len(i + 1), q = sp.samples;
+          const [x0, y0] = profile[i], ux = (profile[i + 1][0] - x0) / c, uy = (profile[i + 1][1] - y0) / c;
+          let f = 0;
+          if (globalThis.process?.env?.MIDBULGE) { const k = (i * 24 + 12) * 2; f = Math.hypot(q[k] - (x0 + profile[i + 1][0]) / 2, q[k + 1] - (y0 + profile[i + 1][1]) / 2); }
+          else for (let j = 1; j < 24; j++) { const k = (i * 24 + j) * 2; f = Math.max(f, Math.abs((q[k] - x0) * uy - (q[k + 1] - y0) * ux)); }
           const even = (a === null || a >= EVEN * c) && (b === null || b >= EVEN * c) && !(a === null && b === null);
           const allow = coarse && (even || globalThis.process?.env?.OLDBULGE) ? Math.max(6 * tol, 0.12 * c) : coarse ? Math.max(10 * tol, 0.02 * c) : 6 * tol;
           far = Math.max(far, f); if (f > allow) over = true;
+        }
+        // Esquina entre dos lados rectos (cada uno mucho más largo que su otro vecino): el perfil
+        // no es suave ahí y una curva C1 se separaría de uno de los dos lados.
+        if (!over && !globalThis.process?.env?.NOCORNER) {
+          const straight = i => { const c = len(i), a = len(i - 1), b = len(i + 1); return (a === null || a < EVEN * c) || (b === null || b < EVEN * c); };
+          for (let i = 1; i + 1 < profile.length && !over; i++) {
+            if (!straight(i - 1) || !straight(i)) continue;
+            const ax = profile[i][0] - profile[i - 1][0], ay = profile[i][1] - profile[i - 1][1], bx = profile[i + 1][0] - profile[i][0], by = profile[i + 1][1] - profile[i][1];
+            if (Math.abs(Math.atan2(ax * by - ay * bx, ax * bx + ay * by)) > 3 * RAD) { over = true; if (globalThis.EXDEBUG) console.log('   no: esquina entre lados rectos', i); }
+          }
         }
         if (over) { if (globalThis.EXDEBUG) console.log('   no: abombado', far.toFixed(3), 'pts', profile.length, 'circ', onCircle); continue; } }
       let h0 = Infinity;
